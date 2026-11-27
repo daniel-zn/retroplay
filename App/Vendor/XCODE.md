@@ -20,7 +20,9 @@ The app target links the local `App/` Swift package (`RetroPlayCore`, `RetroPlay
 bridging header `AppHost/Supporting/RetroPlay-Bridging-Header.h`. Each `*NativeBootstrap` registers
 its driver at launch; without the compile condition it's a no-op.
 
-Tests: `xcodebuild test -project RetroPlay.xcodeproj -scheme RetroPlay -destination 'platform=iOS Simulator,name=<device>'`.
+Tests: `xcodebuild test -project RetroPlay.xcodeproj -scheme RetroPlay -destination "platform=iOS Simulator,id=$MERCURIUS_SIM"`
+inside a `sim-retroplay` turn (MERCURIUS_SIM is the UDID of the Simulator the turn is leased; mercurius-agent
+docs/RESOURCES.md "The shared Simulators"), or `id=<udid>` / `name=<device>` by hand. `Scripts/app-tests.sh` does this.
 
 ## Save states and fast-forward
 

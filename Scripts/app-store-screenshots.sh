@@ -1,5 +1,7 @@
 #!/bin/bash
-# The App Store screenshots (AppStoreScreenshotsUITests) on the "RetroPlay Build" Simulator,
+# The App Store screenshots (AppStoreScreenshotsUITests) on the turn's Simulator (MERCURIUS_SIM, the
+# sim-retroplay turn's lease; mercurius-agent docs/RESOURCES.md "The shared Simulators"; without one
+# the old "RetroPlay Build" found by name),
 # copied to OUT (default build/app-store-screenshots) as <name>.png at 1320 x 2868 (6.9" iPhone).
 #   app-store-screenshots.sh [OUT]
 # Only free homebrew games may appear: the library is narrowed to HOMEBREW for the run (every
@@ -12,7 +14,7 @@ OUT=${1:-build/app-store-screenshots}
 HOMEBREW=(breakout.sfc sgdk-cube.bin full_game.nes SideBounce.a78 BForest.a78)
 BUNDLE=com.danielzn.retroplay
 
-s=$(xcrun simctl list devices | grep -F 'RetroPlay Build (' | grep -oE '[0-9A-F-]{36}' | head -1)
+s=${MERCURIUS_SIM:-$(xcrun simctl list devices | grep -F 'RetroPlay Build (' | grep -oE '[0-9A-F-]{36}' | head -1)}
 [ -n "$s" ] || { echo 'app-store-screenshots: no RetroPlay Build Simulator'; exit 1; }
 # The app's data folder moves when the test run installs the app again, so it's looked up each
 # time, and the other games wait inside it (a hidden folder the library doesn't read), not elsewhere.
