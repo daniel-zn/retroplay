@@ -1,8 +1,8 @@
 #!/bin/bash
 # RetroPlay's app tests (the RetroPlay scheme) on the sim-retroplay turn's Simulator: integrate's
-# "app" and "screenshots" checks, also fine to run by hand from a checkout. The Simulator is the
-# turn's lease, MERCURIUS_SIM (mercurius-agent docs/RESOURCES.md "The shared Simulators"); without
-# one, the old "RetroPlay Build" found by name.
+# "app" and "screenshots" checks, also fine to run by hand from a checkout inside the turn. The Simulator is the
+# turn's lease, MERCURIUS_SIM (mercurius-agent docs/RESOURCES.md "The shared Simulators"), so it runs
+# inside `mercurius-agent turn run sim-retroplay`.
 #   app-tests.sh             unit tests and the behavioural UI tests (every UI class but the
 #                            screenshot sets below)
 #   app-tests.sh screenshots the screenshot sets only (type, theme and layout review)
@@ -24,8 +24,8 @@ fi
 [ -d App/Vendor/Output ] && [ -d External ] || { echo "app-tests: App/Vendor/Output or External missing"; exit 1; }
 xcodegen generate -q || { echo "app-tests: xcodegen failed"; exit 1; }
 
-s=${MERCURIUS_SIM:-$(xcrun simctl list devices | grep -F 'RetroPlay Build (' | grep -oE '[0-9A-F-]{36}' | head -1)}
-[ -n "$s" ] || { echo 'app-tests: no RetroPlay Build Simulator'; exit 1; }
+s=${MERCURIUS_SIM:-}
+[ -n "$s" ] || { echo 'app-tests: no leased Simulator (MERCURIUS_SIM): run inside turn run sim-retroplay'; exit 1; }
 DD=build/dd-integrate/app
 R="${INTEGRATE_LOG_DIR:-build}/app-tests-$MODE.xcresult"
 rm -rf "$R"
