@@ -61,6 +61,19 @@ if [ $r -eq 0 ]; then
   xcrun simctl shutdown "$s" 2>/dev/null; xcrun simctl boot "$s"; xcrun simctl bootstatus "$s" >/dev/null
   [ "$MODE" = appstore ] && xcrun simctl status_bar "$s" override --time 9:41 --dataNetwork wifi --wifiBars 3 \
     --cellularMode notSupported --batteryState charged --batteryLevel 100
+  # The library tests need games of several systems. The Simulators are shared and erased when another
+  # project used them, so the app's Games folder is filled each run from RETROPLAY_TEST_GAMES (homebrew or
+  # games you own, never in git: CONTRIBUTING.md); only files not there yet are copied.
+  games=${RETROPLAY_TEST_GAMES:-${XDG_DATA_HOME:-$HOME/.local/share}/retroplay/test-games}
+  if [ "$MODE" != appstore ]; then
+    [ -d "$games" ] && [ -n "$(ls -A "$games" 2>/dev/null)" ] || { echo "app-tests: no test games in $games (set RETROPLAY_TEST_GAMES)"; exit 1; }
+    xcrun simctl install "$s" "$DD/Build/Products/Debug-iphonesimulator/RetroPlay.app" || { echo "app-tests: couldn't install RetroPlay"; exit 1; }
+    data=$(xcrun simctl get_app_container "$s" com.danielzn.retroplay data) && mkdir -p "$data/Documents/Games" || { echo "app-tests: no data container"; exit 1; }
+    for f in "$games"/*; do
+      [ -f "$f" ] && [ "$(basename "$f")" != KEEP ] && [ ! -e "$data/Documents/Games/$(basename "$f")" ] && cp "$f" "$data/Documents/Games/"
+    done
+    echo "app-tests: $(ls "$data/Documents/Games" | wc -l | tr -d ' ') games in the Simulator's library"
+  fi
   run_tests() {
     rm -rf "$R"
     xcodebuild test-without-building -project RetroPlay.xcodeproj -scheme RetroPlay -destination id=$s -derivedDataPath "$DD" \
