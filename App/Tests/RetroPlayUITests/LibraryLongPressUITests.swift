@@ -118,7 +118,9 @@ final class LibraryLongPressUITests: XCTestCase {
                 let sides = covers.map { abs($0.frame.midX - middle.frame.midX) }.filter { $0 > 1 }
                 distance = (towardsStart ? 1 : -1) * 3 * (sides.min() ?? 40)
             }
-            from.press(forDuration: 0.1, thenDragTo: from.withOffset(CGVector(dx: distance, dy: 0)),
+            // Kept on screen (a drag that ends off it doesn't move the row); the next turn goes on.
+            let step = max(-0.8 * centre, min(0.8 * centre, distance))
+            from.press(forDuration: 0.1, thenDragTo: from.withOffset(CGVector(dx: step, dy: 0)),
                        withVelocity: .slow, thenHoldForDuration: 0.3)
             Thread.sleep(forTimeInterval: 1.5)
             if position.value as? String == before { towardsStart.toggle() }   // at an end
@@ -141,7 +143,14 @@ final class LibraryLongPressUITests: XCTestCase {
 
     @MainActor
     private func dismissMenu(_ app: XCUIApplication) {
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.06)).tap()
-        Thread.sleep(forTimeInterval: 1)
+        // Below the status bar (a tap there doesn't reach the menu) and clear of the lifted
+        // cover and its menu: the game count's line. Tapped again until the menu has gone.
+        let delete = app.buttons.labelled("Delete")
+        for _ in 0..<3 {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2)).tap()
+            Thread.sleep(forTimeInterval: 1)
+            if !delete.exists { return }
+        }
+        XCTFail("the cover's menu stayed open")
     }
 }
