@@ -114,6 +114,34 @@ public struct RetroPlayRootView: View {
         return counts
     }
 
+    #if DEBUG
+    /// Smoke runs (`-RetroPlaySmokeSystem <system>`): opens that system's first library game.
+    private func smokeAutoplay() {
+        if playGame == nil {
+            let args = ProcessInfo.processInfo.arguments
+            var raw: String?
+            if let idx = args.firstIndex(of: "-RetroPlaySmokeSystem"),
+               args.index(after: idx) < args.endIndex {
+                raw = args[args.index(after: idx)]
+            }
+            if raw == nil {
+                raw = UserDefaults.standard.string(forKey: "RetroPlaySmokeSystem")
+            }
+            let title = UserDefaults.standard.string(forKey: "RetroPlaySmokeGame")
+            if let raw,
+               let sys = SystemID(rawValue: raw),
+               let game = store.games.first(where: {
+                   $0.systemID == sys && (title.map($0.displayName.localizedCaseInsensitiveContains) ?? true)
+               }) {
+                playGame = game
+                NSLog("RP_SMOKE autoplay system=%@ game=%@", raw, game.displayName)
+            } else if let raw {
+                NSLog("RP_SMOKE no library game for system=%@ games=%lu", raw, store.games.count)
+            }
+        }
+    }
+    #endif
+
     private func refreshActivity() {
         let games = store.games
         Task {
@@ -231,28 +259,7 @@ public struct RetroPlayRootView: View {
                     saveImport = SaveImportSession(id: id, batch: .smokeSample)
                 }
             }
-            if playGame == nil {
-                let args = ProcessInfo.processInfo.arguments
-                var raw: String?
-                if let idx = args.firstIndex(of: "-RetroPlaySmokeSystem"),
-                   args.index(after: idx) < args.endIndex {
-                    raw = args[args.index(after: idx)]
-                }
-                if raw == nil {
-                    raw = UserDefaults.standard.string(forKey: "RetroPlaySmokeSystem")
-                }
-                let title = UserDefaults.standard.string(forKey: "RetroPlaySmokeGame")
-                if let raw,
-                   let sys = SystemID(rawValue: raw),
-                   let game = store.games.first(where: {
-                       $0.systemID == sys && (title.map($0.displayName.localizedCaseInsensitiveContains) ?? true)
-                   }) {
-                    playGame = game
-                    NSLog("RP_SMOKE autoplay system=%@ game=%@", raw, game.displayName)
-                } else if let raw {
-                    NSLog("RP_SMOKE no library game for system=%@ games=%lu", raw, store.games.count)
-                }
-            }
+            smokeAutoplay()
             #endif
         }
         .onChange(of: colorScheme) { _, scheme in
@@ -292,6 +299,10 @@ public struct RetroPlayRootView: View {
         .task {
             await store.reconcileWithGamesFolder()
             updateBoxArt()
+            #if DEBUG
+            // On a new install the smoke's game comes in with the Games folder, just now.
+            smokeAutoplay()
+            #endif
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {

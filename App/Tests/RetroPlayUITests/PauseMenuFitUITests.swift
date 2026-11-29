@@ -14,6 +14,9 @@ final class PauseMenuFitUITests: XCTestCase {
     }
 
 
+    /// How far a reached row sits inside the card's edges.
+    private static let room: CGFloat = 8
+
     @MainActor
     private func element(_ app: XCUIApplication, _ label: String) -> XCUIElement {
         app.descendants(matching: .any)
@@ -21,29 +24,33 @@ final class PauseMenuFitUITests: XCTestCase {
             .firstMatch
     }
 
-    /// Drags the menu's content up (`down: false`) or down by most of a screen.
+    /// Drags the menu's content up (`down: false`) or down by 0.4 of the card's height, on
+    /// the card itself and held still before letting go, so it moves just that far rather
+    /// than flinging on to the end: every row then lands clear of the card's edges on some
+    /// drag.
     @MainActor
     private func drag(_ app: XCUIApplication, down: Bool) {
-        let window = app.windows.firstMatch
-        let from = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: down ? 0.3 : 0.7))
-        let to = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: down ? 0.7 : 0.3))
-        from.press(forDuration: 0.05, thenDragTo: to)
+        let menu = app.descendants(matching: .any)["playMenu"].firstMatch
+        let from = menu.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: down ? 0.3 : 0.7))
+        let to = menu.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: down ? 0.7 : 0.3))
+        from.press(forDuration: 0.05, thenDragTo: to, withVelocity: .slow, thenHoldForDuration: 0.3)
     }
 
-    /// Scrolls until `label` lies wholly inside the menu's visible area and the screen; nil if
-    /// it never does. Judged by frames, not XCUITest's accessibility hit-test, which can land on
-    /// the game screen listed beside the menu.
+    /// Scrolls until `label` lies wholly inside the menu's visible area and the screen, clear of
+    /// its edges by `Self.room` (a drag can leave a row just inside an edge, which isn't
+    /// reached); nil if it never does. Judged by frames, not XCUITest's accessibility hit-test,
+    /// which can land on the game screen listed beside the menu.
     @MainActor
     @discardableResult
     private func reach(_ app: XCUIApplication, _ label: String, _ context: String) -> XCUIElement? {
         let window = app.windows.firstMatch.frame
         let menu = app.descendants(matching: .any)["playMenu"].firstMatch
         for down in [false, true] {
-            for _ in 0..<8 {
+            for _ in 0..<12 {
                 let row = element(app, label)
                 if row.exists, menu.exists {
                     let frame = row.frame
-                    let visible = menu.frame.intersection(window).insetBy(dx: -1, dy: -1)
+                    let visible = menu.frame.intersection(window).insetBy(dx: Self.room, dy: Self.room)
                     if !frame.isEmpty, visible.contains(frame) { return row }
                 }
                 drag(app, down: down)
@@ -147,7 +154,7 @@ final class PauseMenuFitUITests: XCTestCase {
                 Thread.sleep(forTimeInterval: 0.4)
                 let frame = row.frame
                 let visible = menu.frame.intersection(app.windows.firstMatch.frame)
-                XCTAssertTrue(visible.insetBy(dx: 8, dy: 8).contains(frame),
+                XCTAssertTrue(visible.insetBy(dx: Self.room, dy: Self.room).contains(frame),
                               "\(name): “\(label)” \(frame) isn't wholly inside the card \(visible) with room around it")
                 attachScreen("pause-\(name)-reached-\(label)")
             }
