@@ -82,9 +82,10 @@ linked to the person or stored by the developer.)
 
 ## Screenshots
 6.9" iPhone (1320 × 2868), from the Simulator with free homebrew test games only (no commercial
-games): `docs/app-store/screenshots/`. To take them again, run `mercurius-agent turn run sim-retroplay --device "iPhone 17 Pro Max" -- Scripts/app-store-screenshots.sh`
-(an iPhone 17 Pro Max leased for the turn, so a fresh one: put the five homebrew games of `HOMEBREW` in the
-app's Games folder first; until 2026-11-27 they lived only on the old "RetroPlay Build" Simulator, now deleted; it narrows the Simulator's library to the homebrew games, runs
-AppStoreScreenshotsUITests with the status bar at 9:41, puts the library back and writes
+games; which ones and where they come from: `docs/app-store/homebrew.md`): `docs/app-store/screenshots/`.
+To take them again, run
+`mercurius-agent turn run sim-retroplay --device "iPhone 17 Pro Max" -- Scripts/app-store-screenshots.sh`
+(it installs the app anew on the leased iPhone 17 Pro Max with only the homebrew games in its
+library, runs AppStoreScreenshotsUITests with the status bar at 9:41 and writes
 build/app-store-screenshots/). Look at each shot, copy them here, then upload them with
 `Scripts/asc.py screenshots build/app-store-screenshots` (it uploads every .png in the folder).
