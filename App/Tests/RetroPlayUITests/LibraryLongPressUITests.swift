@@ -4,8 +4,8 @@ import XCTest
 /// A long press on a cover lifts just the cover, at its own size and shape (each system's box),
 /// with nothing around it; Delete in its menu asks first, in the system's own alert.
 ///
-/// Needs a DS, a PSP and a GBA game in the library. The test Simulator's DS game is an empty
-/// `Shape Test.nds` in its Games folder (no ROM is needed to long-press a cover).
+/// Needs a DS, a PSP and a GBA game in the library (Scripts/app-tests.sh fills it from
+/// RETROPLAY_TEST_GAMES; an empty `.nds` file is enough, as no ROM is needed to long-press a cover).
 final class LibraryLongPressUITests: XCTestCase {
     /// Each system's box shape (width / height) when it has no box art.
     private let systems: [(name: String, aspect: CGFloat)] = [
@@ -81,12 +81,10 @@ final class LibraryLongPressUITests: XCTestCase {
         app.launchRetroPlay()
         defer { app.terminate() }
         for system in systems {
-            let tile = app.buttons.matching(NSPredicate(format: "label ENDSWITH %@", ", \(system.name)")).firstMatch
-            guard tile.waitForExistence(timeout: 30) else {
+            guard let tile = gridTile(app, system.name) else {
                 XCTFail("no \(system.name) tile")
                 continue
             }
-            if !tile.isHittable { app.swipeUp() }
             tile.press(forDuration: 1.2)
             Thread.sleep(forTimeInterval: 1)
             attachScreen("longpress-grid-\(system.name)")
@@ -99,20 +97,44 @@ final class LibraryLongPressUITests: XCTestCase {
     @MainActor
     private func bringToMiddle(_ app: XCUIApplication, _ system: String) -> XCUIElement? {
         let position = app.descendants(matching: .any)["coverFlow.position"]
-        for _ in 0..<6 {
-            guard position.exists, let middle = Int(position.value as? String ?? "") else { return nil }
+        let centre = app.windows.firstMatch.frame.midX
+        // Only the covers near the middle are in the accessibility tree (a library can hold
+        // more): the middle one is the cover nearest the screen's centre, and a game further
+        // off is looked for towards the start first, then towards the end.
+        var towardsStart = true
+        for _ in 0..<12 {
+            guard position.exists, let before = position.value as? String else { return nil }
             let covers = app.buttons.allElementsBoundByIndex.filter { $0.label.contains(", ") && $0.frame.height > 100 }
-            print("[long-press] middle \(middle) of \(covers.map { "\($0.label) \(Int($0.frame.midX))" })")
-            guard middle < covers.count else { return nil }
-            if covers[middle].label.hasSuffix(", \(system)") { return covers[middle] }
-            guard let target = covers.first(where: { $0.label.hasSuffix(", \(system)") }) else { return nil }
+            print("[long-press] middle \(before) of \(covers.map { "\($0.label) \(Int($0.frame.midX))" })")
+            guard let middle = covers.min(by: { abs($0.frame.midX - centre) < abs($1.frame.midX - centre) }) else { return nil }
+            if middle.label.hasSuffix(", \(system)") { return middle }
+            let from = middle.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
             // Dragged the distance between their slots and held (no fling): a tap at a side
             // cover's frame can land on the middle one, which stacks over its slot.
-            let from = covers[middle].coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
-            from.press(forDuration: 0.1,
-                       thenDragTo: from.withOffset(CGVector(dx: covers[middle].frame.midX - target.frame.midX, dy: 0)),
+            let distance: CGFloat
+            if let target = covers.first(where: { $0.label.hasSuffix(", \(system)") }) {
+                distance = middle.frame.midX - target.frame.midX
+            } else {
+                let sides = covers.map { abs($0.frame.midX - middle.frame.midX) }.filter { $0 > 1 }
+                distance = (towardsStart ? 1 : -1) * 3 * (sides.min() ?? 40)
+            }
+            from.press(forDuration: 0.1, thenDragTo: from.withOffset(CGVector(dx: distance, dy: 0)),
                        withVelocity: .slow, thenHoldForDuration: 0.3)
             Thread.sleep(forTimeInterval: 1.5)
+            if position.value as? String == before { towardsStart.toggle() }   // at an end
+        }
+        return nil
+    }
+
+    /// The grid's tile for a game of `system`, scrolled to: down first, then back up.
+    @MainActor
+    private func gridTile(_ app: XCUIApplication, _ system: String) -> XCUIElement? {
+        let tile = app.buttons.matching(NSPredicate(format: "label ENDSWITH %@", ", \(system)")).firstMatch
+        if tile.waitForExistence(timeout: 30), tile.isHittable { return tile }
+        for down in [true, true, true, true, false, false, false, false, false, false] {
+            down ? app.swipeUp() : app.swipeDown()
+            Thread.sleep(forTimeInterval: 0.8)
+            if tile.exists, tile.isHittable { return tile }
         }
         return nil
     }
