@@ -79,6 +79,13 @@ final class LibraryFastSwipeUITests: XCTestCase {
             for (index, (from, to, speed)) in flicks.enumerated() {
                 flick(from, to, speed, hold: index % 3 == 0 ? 0.05 : 0)
             }
+            // The grid runs taller than the screen, so the flicks leave it scrolled down (the
+            // title collapsed, as it should be): held drags take it back to the top first.
+            if layout == "grid" {
+                for _ in 0..<6 where top(app).title == nil {
+                    flick(0.3, 0.8, 800, hold: 0.3)
+                }
+            }
             let after = settled(app)
             attachScreen("fastswipe-\(name)-after")
             print("[fast] \(name) after: counts \(after.counts) title \(String(describing: after.title)) search \(after.searchShows) \(after.search) “\(after.placeholder)”")

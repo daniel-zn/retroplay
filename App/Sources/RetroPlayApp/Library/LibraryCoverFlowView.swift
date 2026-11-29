@@ -38,6 +38,7 @@ struct LibraryCoverFlowView<Header: View>: View {
     @State private var scene = CoverFlowScene()
     @State private var page: Page?
     @State private var pageHold = CoverFlowPageHold()
+    @State private var pagePosition = ScrollPosition()
     @Environment(\.verticalSizeClass) private var verticalSizeClass
 
     private struct ListKey: Equatable {
@@ -196,8 +197,16 @@ struct LibraryCoverFlowView<Header: View>: View {
         // swipe only sideways, so a pull down that starts on them moves the page.
         .scrollBounceBehavior(.always, axes: .vertical)
         // Nothing past the page: a push up comes back to rest, so the big title stays big.
-        .scrollTargetBehavior(CoverFlowPageRest(visibleHeight: page.height + bottomRoom))
-        .onScrollPhaseChange { _, phase in pageHold.phase(phase) }
+        .scrollTargetBehavior(CoverFlowPageRest(visibleHeight: page.height + bottomRoom, hold: pageHold))
+        .scrollPosition($pagePosition)
+        // A hard push up can carry the page past rest as the bar grows back, and the search
+        // field then stops part way out: once it stops, the page goes on to rest.
+        .onScrollPhaseChange { _, phase in
+            if let rest = pageHold.phase(phase) {
+                withAnimation(.smooth(duration: 0.25)) { pagePosition.scrollTo(y: rest) }
+            }
+        }
+        .onScrollGeometryChange(for: CGFloat.self) { $0.containerSize.height } action: { pageHold.container = $1 }
     }
 
     // MARK: Caption
@@ -555,9 +564,8 @@ private struct TapArea: Shape {
     }
 }
 
-/// The row's live position and the bar's height over the page, read by the scroll behaviours
-/// when a swipe or a push is let go (a reference, so they see the latest values without the
-/// view redrawing for them).
+/// The row's live position, read by the scroll behaviour when a swipe is let go (a reference,
+/// so it sees the latest values without the view redrawing for it).
 final class CoverFlowScrollTracker: @unchecked Sendable {
     /// Content offset from the first cover centred.
     var offset: Double = 0
@@ -571,6 +579,7 @@ final class CoverFlowScrollTracker: @unchecked Sendable {
 struct CoverFlowPageRest: ScrollTargetBehavior {
     /// The page's scroll view's height with the bar at rest (the big title, no search field).
     let visibleHeight: CGFloat
+    let hold: CoverFlowPageHold
 
     func updateTarget(_ target: inout ScrollTarget, context: TargetContext) {
         // Targets count from the top under the bar as it is now: the page at rest is the
@@ -583,6 +592,7 @@ struct CoverFlowPageRest: ScrollTargetBehavior {
         // it while the bar collapsed is kept as the bar grows back (fast swipes, the search
         // field showing with it), so the page would come to rest pulled down.
         target.rect.origin.y = min(max(target.rect.minY, min(0, end)), end)
+        hold.released(velocity: context.velocity.dy, visibleHeight: visibleHeight)
     }
 }
 
@@ -595,10 +605,26 @@ final class CoverFlowPageHold {
     /// A bar height waiting to be taken, if no pull starts first.
     private var waiting: Task<Void, Never>?
 
-    func phase(_ phase: ScrollPhase) {
-        guard phase.isScrolling else { return }
+    /// The page's height at rest, if the last release was a push up (it comes to rest there).
+    nonisolated(unsafe) private var pushRest: CGFloat?
+    /// The page's scroll view's height as it is now (the bar takes the rest).
+    var container: CGFloat = 0
+
+    func phase(_ phase: ScrollPhase) -> CGFloat? {
+        guard phase.isScrolling else {
+            // A push up that stopped with the bar past rest (the search field part way out).
+            defer { pushRest = nil }
+            guard phase == .idle, let rest = pushRest, container < rest - 0.5 else { return nil }
+            return rest - container
+        }
         pulled = true
         waiting?.cancel()
+        return nil
+    }
+
+    /// A swipe was let go: a push up (`velocity` > 0) comes back to the page at rest.
+    nonisolated func released(velocity: CGFloat, visibleHeight: CGFloat) {
+        pushRest = velocity > 0 ? visibleHeight : nil
     }
 
     /// The page took a new size (the window changed): the bar's height counts again until
