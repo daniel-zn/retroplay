@@ -72,9 +72,14 @@ final class PSPGameFilesTests: XCTestCase {
         let bytes = Array(raw.utf8).map { CChar(bitPattern: $0) }
         var out = [CChar](repeating: 0, count: 64)
         let length = rp_ppsspp_debug_clean_disc_id(bytes, bytes.count, &out, out.count)
-        let id = String(cString: out)
+        let id = text(out)
         XCTAssertEqual(length, id.utf8.count)
         return id
+    }
+
+    /// The NUL-terminated C string in `chars`.
+    private func text(_ chars: [CChar]) -> String {
+        String(decoding: chars.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
     }
 
     private struct Loaded {
@@ -93,13 +98,13 @@ final class PSPGameFilesTests: XCTestCase {
         var error = [CChar](repeating: 0, count: 512)
         guard rp_ppsspp_load(bridge, image.path, &error, error.count) else {
             throw NSError(domain: "PSPGameFilesTests", code: 1, userInfo: [
-                NSLocalizedDescriptionKey: "PPSSPP didn't boot \(image.lastPathComponent): \(String(cString: error))",
+                NSLocalizedDescriptionKey: "PPSSPP didn't boot \(image.lastPathComponent): \(text(error))",
             ])
         }
         var discID = [CChar](repeating: 0, count: 64)
         var fileLoading = true
         XCTAssertTrue(rp_ppsspp_debug_loaded_game(bridge, &discID, discID.count, &fileLoading))
-        return Loaded(discID: String(cString: discID), fileLoading: fileLoading)
+        return Loaded(discID: text(discID), fileLoading: fileLoading)
     }
 
     private struct Game {
