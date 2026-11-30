@@ -61,6 +61,12 @@ void rp_ppsspp_save_caches(void *bridge);
 void rp_ppsspp_pause(void *bridge);
 void rp_ppsspp_resume(void *bridge);
 
+/// Debug builds only, for tests: the disc ID cleaning rule (writes the cleaned ID into `out`,
+/// returns its length), and the loaded game's disc ID plus whether any setting that loads
+/// files from the memory stick (texture replacement or dumping, plugins, ISO dumps) is on.
+size_t rp_ppsspp_debug_clean_disc_id(const char *raw, size_t rawLength, char *out, size_t outLength);
+bool rp_ppsspp_debug_loaded_game(void *bridge, char *discID, size_t discIDLength, bool *fileLoading);
+
 #ifdef __cplusplus
 }
 #endif

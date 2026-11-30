@@ -134,6 +134,20 @@ targets:
       - package: RetroPlayPackage
         product: RetroPlayCore
 
+  # Tests of the cores' host code (AppHost), run inside the app on the Simulator.
+  RetroPlayHostTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: App/Tests/RetroPlayHostTests
+    dependencies:
+      - target: RetroPlay
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        SWIFT_OBJC_BRIDGING_HEADER: App/Tests/RetroPlayHostTests/RetroPlayHostTests-Bridging-Header.h
+        HEADER_SEARCH_PATHS: "$(inherited) $(SRCROOT)/AppHost/Sources"
+
   RetroPlayUITests:
     type: bundle.ui-testing
     platform: iOS
@@ -163,6 +177,7 @@ schemes:
       preferredScreenCaptureFormat: screenshots
       targets:
         - RetroPlayCoreTests
+        - RetroPlayHostTests
         - RetroPlayUITests
     archive:
       config: Release

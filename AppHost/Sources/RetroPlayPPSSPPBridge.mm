@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <string_view>
 
 #if RETROPLAY_HAS_PPSSPP
 
@@ -103,6 +104,36 @@ void applyHardwareRenderingConfig() {
     g_Config.bShaderCache = true;
 }
 
+/// The longest disc ID kept: PARAM.SFO's DISC_ID field is 16 bytes (PSP IDs are 9, ULUS10238).
+constexpr size_t kMaxDiscIDLength = 16;
+
+/// A disc ID comes from the game image (PARAM.SFO on the UMD, or PPSSPP's made-up ID from the
+/// file name for homebrew), and PPSSPP builds file names from it: the per-game ini, texture,
+/// plugin and cheat folders, save states, symbol maps, the shader cache, dumps. Only its ASCII
+/// letters and digits are kept, at most 16, so it can never name another folder ("../../x" is
+/// "x", "AB/CD" is "ABCD"; a real ID such as ULUS10238 is unchanged).
+std::string cleanDiscID(std::string_view raw) {
+    std::string id;
+    for (char c : raw) {
+        if (id.size() == kMaxDiscIDLength) break;
+        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) id += c;
+    }
+    return id;
+}
+
+/// The settings that make PPSSPP load files from the memory stick (a folder anyone can fill
+/// through Files or a save import): texture replacement (ReplaceTextures is on by default
+/// upstream) and texture dumping, plugins, and ISO dumping. RetroPlay offers none of them, so
+/// they stay off whatever an ini says.
+void turnOffFileLoadingFeatures() {
+    g_Config.bReplaceTextures = false;
+    g_Config.bSaveNewTextures = false;
+    g_Config.bLoadPlugins = false;
+    g_Config.bEnablePlugins = false;
+    g_Config.bEnableFileHandlerPlugins = false;
+    g_Config.iDumpFileTypes = 0;
+}
+
 /// RetroPlay's memstick lives under Documents/Saves/psp-memstick. NativeInit on iOS resets
 /// g_Config.memStickDirectory to Documents/ and loads ppsspp.ini from there, so host
 /// defaults are applied before PSP_Init and again after (a game ini can change them).
@@ -113,6 +144,7 @@ void applyRetroPlayHostConfig(BridgeState *bridge) {
         g_Config.iMemStickSizeGB = 16;
     }
     g_Config.bMemStickInserted = true;
+    turnOffFileLoadingFeatures();
     // Config::Load mutes every instance after the first (PPSSPP_ID > 1), and
     // RetroPlay has no in-app volume slider for this, so keep game audio at full.
     g_Config.iGameVolume = VOLUMEHI_FULL;
@@ -343,6 +375,38 @@ void hardwareFrame(BridgeState *bridge, Work &&work, bool runEmulation) {
 }
 }  // namespace
 
+/// PPSSPP asks for the window title (System_SetWindowTitle) right after it read the game's
+/// PARAM.SFO, before anything builds a path from the disc ID, so the ID is cleaned there.
+/// On the boot thread, while PSP_Init waits.
+extern "C" void rp_ppsspp_clean_booting_disc_id(void) {
+    if (PSP_GetBootState() != BootState::Booting) return;
+    const std::string raw = g_paramSFO.GetValueString("DISC_ID");
+    std::string id = cleanDiscID(raw);
+    if (id.empty()) id = cleanDiscID(g_paramSFO.GenerateFakeID(Path()));
+    if (id != raw) {
+        g_paramSFO.SetValue("DISC_ID", id, (int)kMaxDiscIDLength);
+    }
+}
+
+#if DEBUG
+__attribute__((used)) size_t rp_ppsspp_debug_clean_disc_id(const char *raw, size_t rawLength, char *out, size_t outLength) {
+    const std::string id = cleanDiscID(std::string_view(raw ? raw : "", raw ? rawLength : 0));
+    if (out && outLength) std::snprintf(out, outLength, "%s", id.c_str());
+    return id.size();
+}
+
+__attribute__((used)) bool rp_ppsspp_debug_loaded_game(void *bridgePtr, char *discID, size_t discIDLength, bool *fileLoading) {
+    auto *bridge = asBridge(bridgePtr);
+    if (!bridge || !bridge->inited) return false;
+    if (discID && discIDLength) std::snprintf(discID, discIDLength, "%s", g_paramSFO.GetDiscID().c_str());
+    if (fileLoading) {
+        *fileLoading = g_Config.bReplaceTextures || g_Config.bSaveNewTextures || g_Config.bLoadPlugins ||
+            g_Config.bEnablePlugins || g_Config.bEnableFileHandlerPlugins || g_Config.iDumpFileTypes != 0;
+    }
+    return true;
+}
+#endif
+
 void *rp_ppsspp_create(const char *saveDir, const char *cacheDir) {
     auto *b = new BridgeState();
     b->saveDir = saveDir ? saveDir : "";
@@ -394,6 +458,11 @@ bool rp_ppsspp_load(void *bridgePtr, const char *gamePath, char *errorOut, size_
     param.headLess = true;
     param.fileToStart = Path(std::string(gamePath));
     param.startBreak = false;
+    // No per-game ini (PSP/SYSTEM/<disc ID>_ppsspp.ini): RetroPlay has no per-game PPSSPP settings,
+    // and one loads in the middle of the boot, after the host settings and before the GPU reads
+    // them, so it could turn texture replacement or plugins back on before RetroPlay could
+    // turn them off again.
+    param.loadGameConfigs = false;
 
     std::string error;
     BootState state = PSP_Init(param, &error);
@@ -413,6 +482,14 @@ bool rp_ppsspp_load(void *bridgePtr, const char *gamePath, char *errorOut, size_
     bridge->hadRuntimeError = false;
 
     bridge->inited = true;
+    // The disc ID was cleaned as the game booted (rp_ppsspp_clean_booting_disc_id). Should a
+    // PPSSPP update stop asking for the window title there, the game isn't run.
+    const std::string discID = g_paramSFO.GetValueString("DISC_ID");
+    if (discID.empty() || cleanDiscID(discID) != discID) {
+        shutDownGame(bridge);
+        setError(errorOut, errorOutLen, "The game's disc ID wasn't checked");
+        return false;
+    }
     bridge->paused = false;
     return true;
 }

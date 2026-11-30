@@ -40,7 +40,11 @@ bool System_GetPropertyBool(SystemProperty prop) {
     }
 }
 
-bool System_MakeRequest(SystemRequestType, int, const std::string &, const std::string &, int64_t, int64_t) {
+extern "C" void rp_ppsspp_clean_booting_disc_id(void);
+
+bool System_MakeRequest(SystemRequestType type, int, const std::string &, const std::string &, int64_t, int64_t) {
+    // PPSSPP sets the window title as soon as it has read a game's PARAM.SFO.
+    if (type == SystemRequestType::SET_WINDOW_TITLE) rp_ppsspp_clean_booting_disc_id();
     return false;
 }
 void System_AskForPermission(SystemPermission) {}

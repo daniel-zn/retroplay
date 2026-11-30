@@ -55,6 +55,16 @@ into again only after two newer frames were shown and `IOSurfaceIsInUse` is fals
   up front instead of stuttering through them.
 - **Config.** Texture upscaling off (CPU work without a JIT), no post-processing shaders, 16:9
   crop off, stretch to the presented image, nearest output filter (the image is 1:1).
+- **Disc ID and files.** PPSSPP names files after the game's disc ID (the per-game ini, texture,
+  plugin and cheat folders, save states, symbol maps, the shader cache, dumps), and the ID comes
+  from the game image. PPSSPP asks the host for the window title (`SET_WINDOW_TITLE`) right after
+  reading PARAM.SFO and before any of those, so the host keeps only the ID's ASCII letters and
+  digits there, at most 16 (`rp_ppsspp_clean_booting_disc_id`; "../../x" becomes "x"). A game whose
+  ID wasn't cleaned by the end of the boot isn't run. Texture replacement (on by default upstream)
+  and dumping, plugins and ISO dumps load or write files on the memory stick, so the host config
+  turns them off after `ppsspp.ini` loads and again after the boot, and per-game inis aren't
+  loaded (`loadGameConfigs = false`: one would load mid-boot, after the host config and before the
+  GPU reads it). `RetroPlayHostTests/PSPGameFilesTests` boots a library .iso to check both.
 - **Slope texture LOD** (`patches/ppsspp-tex-lod-slope.patch`). In `GE_TEXLEVEL_MODE_SLOPE` the PSP
   picks the mip level per pixel, `log2(2 * w * slope) + offset` (w = clip-space w, as in PPSSPP's
   software rasterizer). Upstream's hardware renderers can only bias the GPU's own LOD, and with a

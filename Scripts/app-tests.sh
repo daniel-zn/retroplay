@@ -9,7 +9,7 @@
 #   app-tests.sh appstore    the App Store screenshots only, status bar at 9:41
 #                            (Scripts/app-store-screenshots.sh runs it with a homebrew library)
 # APP_TESTS (app mode): UI tests to run, comma-separated, each a class of RetroPlayUITests or
-# Class/testMethod; the unit tests always run with them. Unset: every behavioural test.
+# Class/testMethod; the unit tests (RetroPlayCoreTests, RetroPlayHostTests) always run with them. Unset: every behavioural test.
 # Fails when a test it was given didn't run.
 set -u
 cd "$(dirname "$0")/.."
@@ -44,7 +44,7 @@ if [ "$MODE" = screenshots ]; then
 elif [ "$MODE" = appstore ]; then
   only+=(-only-testing:RetroPlayUITests/AppStoreScreenshotsUITests)
 elif [ -n "${APP_TESTS:-}" ]; then
-  only+=(-only-testing:RetroPlayCoreTests)
+  only+=(-only-testing:RetroPlayCoreTests -only-testing:RetroPlayHostTests)
   IFS=',' read -ra picks <<< "$APP_TESTS"
   for t in "${picks[@]}"; do only+=("-only-testing:RetroPlayUITests/$t"); done
 else
