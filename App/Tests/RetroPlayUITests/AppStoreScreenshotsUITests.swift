@@ -28,12 +28,41 @@ final class AppStoreScreenshotsUITests: XCTestCase {
         app.staticTexts.matching(NSPredicate(format: "label ==[c] %@ OR label BEGINSWITH[c] %@", label, label)).firstMatch
     }
 
+    /// Drags the Cover Flow row until the game titled `title` is the middle cover (its button,
+    /// labelled "Title, System", nearest the screen's centre). The library is small, so its
+    /// cover is always on screen.
+    @MainActor
+    private func bringToMiddle(_ app: XCUIApplication, _ title: String) -> Bool {
+        XCTAssertTrue(app.descendants(matching: .any)["coverFlow.position"].waitForExistence(timeout: 30), "no Cover Flow")
+        Thread.sleep(forTimeInterval: 1)
+        let centre = app.windows.firstMatch.frame.midX
+        for _ in 0..<6 {
+            let covers = app.buttons.allElementsBoundByIndex.filter { $0.label.contains(", ") && $0.frame.height > 100 }
+            guard let middle = covers.min(by: { abs($0.frame.midX - centre) < abs($1.frame.midX - centre) }),
+                  let target = covers.first(where: { $0.label.lowercased().hasPrefix(title.lowercased() + ",") })
+            else { return false }
+            if target.label == middle.label { return true }
+            // Dragged the distance between their slots and held (no fling), kept on screen.
+            let from = middle.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            let step = max(-0.8 * centre, min(0.8 * centre, middle.frame.midX - target.frame.midX))
+            from.press(forDuration: 0.1, thenDragTo: from.withOffset(CGVector(dx: step, dy: 0)),
+                       withVelocity: .slow, thenHoldForDuration: 0.3)
+            Thread.sleep(forTimeInterval: 1.5)
+        }
+        return false
+    }
+
     @MainActor
     func testLibrary() {
         for (layout, name) in [("coverFlow", "1-library"), ("grid", "2-library-grid")] {
             let app = launch(["-retroplay.libraryLayout", layout])
             XCTAssertTrue(text(app, "RetroPlay").waitForExistence(timeout: 30), "\(name): no title")
             XCTAssertTrue(app.buttons["library.settings"].firstMatch.waitForExistence(timeout: 10), "\(name): no top bar")
+            if layout == "coverFlow" {
+                // A new library opens on its first game, at the row's end: the shot leads with
+                // KleleAtoms in the middle, games on either side.
+                XCTAssertTrue(bringToMiddle(app, "KleleAtoms"), "\(name): KleleAtoms not in the middle")
+            }
             Thread.sleep(forTimeInterval: 2)
             attachScreen("appstore-\(name)")
             app.terminate()
@@ -51,6 +80,10 @@ final class AppStoreScreenshotsUITests: XCTestCase {
             let start = app.descendants(matching: .any).labelled("Start")
             XCTAssertTrue(start.waitForExistence(timeout: 45), "playing: no controls")
             Thread.sleep(forTimeInterval: 8)
+            // Breakout is already running when the smoke run's Start lands, so that press pauses
+            // it ("PAUSE" over the field): Start once more plays on.
+            start.tap()
+            Thread.sleep(forTimeInterval: 1.2)
             attachScreen("appstore-3-playing")
             app.terminate()
         }

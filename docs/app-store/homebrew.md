@@ -12,7 +12,7 @@ before each run and copies them into the Simulator's library.
 | `sgdk-cube.bin` | SGDK "cube 3D" sample | Genesis | Stephane Dallongeville | MIT | [SGDK](https://github.com/Stephane-D/SGDK/tree/9f4df87e49539708adc2d399cedd9c289c7a7a27/sample/bitmap/cube-3D), `out/release/rom.bin` |
 | `kleleatoms.bin` | KleleAtoms MD 1.2.1 | Genesis | Nightwolf-47 | MIT | [KleleAtoms-MD v1.2.1 release](https://github.com/Nightwolf-47/KleleAtoms-MD/releases/tag/v1.2.1) |
 | `full_game.nes` | The nesdoug tutorial's full game | NES | Doug Fraker | MIT | [nesdoug/26_Full_Game](https://github.com/nesdoug/26_Full_Game), `BUILD/full_game.nes` |
-| `the-hat-chooses-the-wizard.gba` | The Hat Chooses the Wizard | Game Boy Advance | Corwin Kuiper and Gwilym Kuiper | MPL-2.0 | [agb example](https://github.com/agbrs/agb/tree/master/examples/the-hat-chooses-the-wizard), ROM from the [gbadev games database](https://github.com/gbadev-org/games/tree/master/entries/the-hat-chooses-the-wizard) |
+| `The Hat Chooses the Wizard.gba` | The Hat Chooses the Wizard | Game Boy Advance | Corwin Kuiper and Gwilym Kuiper | MPL-2.0 | [agb example](https://github.com/agbrs/agb/tree/master/examples/the-hat-chooses-the-wizard), ROM from the [gbadev games database](https://github.com/gbadev-org/games/tree/master/entries/the-hat-chooses-the-wizard) |
 
 Until 2026-11 the set held two Atari 7800 games, Black Forest and Side Bounce, in place of
 KleleAtoms and The Hat Chooses the Wizard. Neither carries a free licence and Side Bounce is only

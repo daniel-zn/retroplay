@@ -4,7 +4,8 @@
 #   fetch-homebrew.sh [DEST]
 # Each one is freely licensed and published by its authors; it's pinned by commit or release and
 # by SHA-256, and never kept in git (CONTRIBUTING.md). A file already there with the right hash is
-# kept. Exit 1 when any is missing afterwards. Sources and licences: docs/app-store/homebrew.md.
+# kept, and a file that isn't one of them (a game since replaced or renamed) is removed. Exit 1
+# when any is missing afterwards. Sources and licences: docs/app-store/homebrew.md.
 set -u
 cd "$(dirname "$0")/.."
 DEST=${1:-${RETROPLAY_TEST_GAMES:-${XDG_DATA_HOME:-$HOME/.local/share}/retroplay/test-games}/homebrew}
@@ -13,9 +14,11 @@ tmp=$(mktemp -d) || exit 1
 trap 'rm -rf "$tmp"' EXIT
 
 failed=0
+names=()
 # name, URL, SHA-256, file inside the zip (when the URL is a zip); tab separated.
 while IFS=$'\t' read -r name url sha member; do
   case $name in '' | '#'*) continue ;; esac
+  names+=("$name")
   out=$DEST/$name
   [ -f "$out" ] && [ "$(shasum -a 256 "$out" | cut -d' ' -f1)" = "$sha" ] && continue
   dl=$tmp/dl
@@ -39,6 +42,12 @@ kleleatoms.bin	https://github.com/Nightwolf-47/KleleAtoms-MD/releases/download/v
 # The nesdoug tutorial's full game (Doug Fraker); MIT
 full_game.nes	https://raw.githubusercontent.com/nesdoug/26_Full_Game/6a2cd49545b4c5f75ca9f2fa4e890741784eced6/BUILD/full_game.nes	5aaa80f136c6fb38c3716913bc456d9813c3d965068d7cf8cd55e065ffeee504
 # The Hat Chooses the Wizard (Corwin and Gwilym Kuiper), the agb example game; MPL-2.0; from the gbadev games database
-the-hat-chooses-the-wizard.gba	https://raw.githubusercontent.com/gbadev-org/games/c35cb226d2fc3c900e5f65d538fb76b8fc21ea13/entries/the-hat-chooses-the-wizard/the-hat-chooses-the-wizard.gba	77d180e4d4668256e7af39403d107ff522bdaa0ede27a206772ac05d5b36a066
+The Hat Chooses the Wizard.gba	https://raw.githubusercontent.com/gbadev-org/games/c35cb226d2fc3c900e5f65d538fb76b8fc21ea13/entries/the-hat-chooses-the-wizard/the-hat-chooses-the-wizard.gba	77d180e4d4668256e7af39403d107ff522bdaa0ede27a206772ac05d5b36a066
 EOF
+for f in "$DEST"/*; do
+  [ -f "$f" ] || continue
+  keep=0
+  for n in "${names[@]}"; do [ "$(basename "$f")" = "$n" ] && keep=1; done
+  [ $keep = 1 ] || { rm -f "$f" && echo "fetch-homebrew: $(basename "$f") removed (not in the set)"; }
+done
 exit $failed
