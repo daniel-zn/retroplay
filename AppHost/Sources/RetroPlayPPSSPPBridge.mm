@@ -45,7 +45,6 @@
 namespace {
 struct BridgeState {
     bool inited = false;
-    bool paused = false;
     uint32_t buttons = 0;
     /// Set once the CPU stops at the unrecoverable CORE_RUNTIME_ERROR (see resumeCPUIfNeeded).
     /// Sticky so the host can say so instead of showing a silently frozen game.
@@ -476,7 +475,6 @@ bool rp_ppsspp_load(void *bridgePtr, const char *gamePath, char *errorOut, size_
         setError(errorOut, errorOutLen, "The game's disc ID wasn't checked");
         return false;
     }
-    bridge->paused = false;
     return true;
 }
 
@@ -514,7 +512,7 @@ int rp_ppsspp_read_audio(void *bridgePtr, int16_t *out, int maxFrames) {
 
 void rp_ppsspp_run_frame(void *bridgePtr) {
     auto *bridge = asBridge(bridgePtr);
-    if (!bridge || !bridge->inited || bridge->paused) return;
+    if (!bridge || !bridge->inited) return;
 
     if (bridge->hadRuntimeError) return;
     if (!resumeCPUIfNeeded()) {
@@ -560,11 +558,6 @@ void rp_ppsspp_set_frame_callback(void *bridgePtr, rp_ppsspp_frame_callback call
 
 void rp_ppsspp_set_render_scale(void *bridgePtr, int scale) {
     if (auto *bridge = asBridge(bridgePtr)) bridge->requestedScale = clampScale(scale);
-}
-
-bool rp_ppsspp_uses_gpu(void *bridgePtr) {
-    auto *bridge = asBridge(bridgePtr);
-    return bridge && bridge->graphics != nullptr;
 }
 
 bool rp_ppsspp_copy_rgba(void *bridgePtr, uint8_t **outBytes, int *outWidth, int *outHeight, int *outStrideBytes) {
@@ -779,16 +772,3 @@ void rp_ppsspp_save_caches(void *bridgePtr) {
     }
 }
 
-void rp_ppsspp_pause(void *bridgePtr) {
-    if (auto *bridge = asBridge(bridgePtr)) bridge->paused = true;
-}
-
-void rp_ppsspp_resume(void *bridgePtr) {
-    if (auto *bridge = asBridge(bridgePtr)) {
-        bridge->paused = false;
-        if (bridge->inited) {
-            MemoryStick_SetState(PSP_MEMORYSTICK_STATE_INSERTED);
-        }
-        resumeCPUIfNeeded();
-    }
-}

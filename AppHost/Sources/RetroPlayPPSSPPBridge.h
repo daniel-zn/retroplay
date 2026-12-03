@@ -43,10 +43,6 @@ void rp_ppsspp_set_frame_callback(void *bridge, rp_ppsspp_frame_callback callbac
 /// Internal resolution as a multiple of the PSP's 480×272 (1…8). Takes effect between frames.
 void rp_ppsspp_set_render_scale(void *bridge, int scale);
 
-/// True when the loaded game renders on the GPU (frames come through the frame callback and
-/// `rp_ppsspp_copy_rgba` returns false); false for the software renderer.
-bool rp_ppsspp_uses_gpu(void *bridge);
-
 /// Software renderer: copy current display as tightly packed RGBA8888 into malloc'd buffer.
 /// Caller frees with free(). Returns false if no frame yet.
 bool rp_ppsspp_copy_rgba(void *bridge, uint8_t **outBytes, int *outWidth, int *outHeight, int *outStrideBytes);
@@ -57,9 +53,6 @@ bool rp_ppsspp_load_state(void *bridge, const char *path, char *errorOut, size_t
 
 /// Persist the GPU shader cache now (pausing, backgrounding, quitting).
 void rp_ppsspp_save_caches(void *bridge);
-
-void rp_ppsspp_pause(void *bridge);
-void rp_ppsspp_resume(void *bridge);
 
 /// Debug builds only, for tests: the disc ID cleaning rule (writes the cleaned ID into `out`,
 /// returns its length), and the loaded game's disc ID plus whether any setting that loads
