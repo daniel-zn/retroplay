@@ -212,6 +212,65 @@ public enum CoverFlow {
             }
             return min(max(index, 0), count - 1)
         }
+
+        /// Where the row's scroll comes to rest (an offset from the first cover centred): always
+        /// on a cover. A scroll that isn't a swipe (`velocity` 0: sent to a cover) keeps the cover
+        /// nearest `proposed`; a swipe is judged from where the finger let go (`restingIndex`),
+        /// not where the system would coast to. `velocity` is as the scroll target context gives
+        /// it, in points per millisecond. Nil with no covers (the target is left alone).
+        public func snappedOffset(proposed: Double, start: Double, release: Double,
+                                  velocity: Double, count: Int) -> Double? {
+            guard count > 0, step > 0 else { return nil }
+            let cover = velocity == 0
+                ? self.index(forOffset: proposed, count: count)
+                : restingIndex(
+                    start: start,
+                    release: release,
+                    velocity: velocity * CoverFlow.contextVelocityScale,
+                    count: count
+                )
+            return Double(cover) * step
+        }
+    }
+
+    /// The scroll target context's velocity comes in points per millisecond (UIScrollView's
+    /// units); `restingIndex` takes points per second.
+    public static let contextVelocityScale: Double = 1000
+
+    /// Where Cover Flow's page (a vertical scroll under the navigation bar) comes to rest. All
+    /// heights in points; offsets count from the top under the bar as it is now.
+    public enum PageRest {
+        /// The page's scroll target: a push up lands back at rest (the bar would otherwise keep
+        /// its big title collapsed there), past it only by what large text adds
+        /// (`contentHeight` over `visibleHeight`), and never above the top by more than what
+        /// brings a collapsed bar back to rest.
+        ///
+        /// - `visibleHeight`: the page's scroll view's height with the bar at rest (the big
+        ///   title, no search field).
+        /// - `containerHeight`: its height now (the bar takes the rest), so the page at rest is
+        ///   `visibleHeight − containerHeight` (the bar now less the bar at rest).
+        public static func target(proposed: Double, visibleHeight: Double,
+                                  containerHeight: Double, contentHeight: Double) -> Double {
+            let end = visibleHeight - containerHeight + max(0, contentHeight - visibleHeight)
+            // Above the top only by what brings a collapsed bar back to rest: a target set above
+            // it while the bar collapsed is kept as the bar grows back (fast swipes, the search
+            // field showing with it), so the page would come to rest pulled down.
+            return min(max(proposed, min(0, end)), end)
+        }
+
+        /// The page's height at rest to come back to, if a swipe let go at `velocity` was a
+        /// push up (positive); nil for a pull.
+        public static func pushRest(velocity: Double, visibleHeight: Double) -> Double? {
+            velocity > 0 ? visibleHeight : nil
+        }
+
+        /// Where to scroll the page once a push up (`pushRest`) has stopped with the bar past
+        /// rest (the search field part way out: the scroll view `container` points tall, shorter
+        /// than at rest): on to rest. Nil when there's nothing to do.
+        public static func goOn(pushRest: Double?, container: Double) -> Double? {
+            guard let rest = pushRest, container < rest - 0.5 else { return nil }
+            return rest - container
+        }
     }
 
     /// Below this (points per second) a released swipe just settles on the nearest cover: a

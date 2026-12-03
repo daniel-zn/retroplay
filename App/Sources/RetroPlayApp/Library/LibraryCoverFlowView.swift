@@ -587,11 +587,14 @@ struct CoverFlowPageRest: ScrollTargetBehavior {
         // shows, the title's collapse if it has started). The bar takes what the scroll view
         // gives up, so its height is read from this context's, as it is now: the bar's height
         // as reported after the frame lags a fast push, which collapses it at once.
-        let end = visibleHeight - context.containerSize.height + max(0, context.contentSize.height - visibleHeight)
-        // Above the top only by what brings a collapsed bar back to rest: a target set above
-        // it while the bar collapsed is kept as the bar grows back (fast swipes, the search
-        // field showing with it), so the page would come to rest pulled down.
-        target.rect.origin.y = min(max(target.rect.minY, min(0, end)), end)
+        // (`CoverFlow.PageRest.target`: never above the top by more than brings a collapsed bar
+        // back to rest, so fast swipes don't leave the page pulled down.)
+        target.rect.origin.y = CGFloat(CoverFlow.PageRest.target(
+            proposed: Double(target.rect.minY),
+            visibleHeight: Double(visibleHeight),
+            containerHeight: Double(context.containerSize.height),
+            contentHeight: Double(context.contentSize.height)
+        ))
         hold.released(velocity: context.velocity.dy, visibleHeight: visibleHeight)
     }
 }
@@ -614,8 +617,9 @@ final class CoverFlowPageHold {
         guard phase.isScrolling else {
             // A push up that stopped with the bar past rest (the search field part way out).
             defer { pushRest = nil }
-            guard phase == .idle, let rest = pushRest, container < rest - 0.5 else { return nil }
-            return rest - container
+            guard phase == .idle else { return nil }
+            return CoverFlow.PageRest.goOn(pushRest: pushRest.map { Double($0) }, container: Double(container))
+                .map { CGFloat($0) }
         }
         pulled = true
         waiting?.cancel()
@@ -624,7 +628,8 @@ final class CoverFlowPageHold {
 
     /// A swipe was let go: a push up (`velocity` > 0) comes back to the page at rest.
     nonisolated func released(velocity: CGFloat, visibleHeight: CGFloat) {
-        pushRest = velocity > 0 ? visibleHeight : nil
+        pushRest = CoverFlow.PageRest.pushRest(velocity: Double(velocity), visibleHeight: Double(visibleHeight))
+            .map { CGFloat($0) }
     }
 
     /// The page took a new size (the window changed): the bar's height counts again until
@@ -656,24 +661,18 @@ struct CoverFlowSnapping: ScrollTargetBehavior {
     let tracker: CoverFlowScrollTracker
 
     func updateTarget(_ target: inout ScrollTarget, context: TargetContext) {
-        guard count > 0, metrics.step > 0 else { return }
         // The row is laid out a margin wide on each side of one step, so the target's left
-        // edge is the offset from the first cover centred.
-        let proposed = target.rect.minX
-        // A scroll that isn't a swipe (sent to a cover) keeps its cover; a swipe is judged
-        // from where the finger let go, not where the system would coast to.
-        let velocity = Double(context.velocity.dx)
-        let index = velocity == 0
-            ? metrics.index(forOffset: proposed, count: count)
-            : metrics.restingIndex(
-                start: tracker.start,
-                release: tracker.offset,
-                velocity: velocity * Self.velocityScale,
-                count: count
-            )
-        target.rect.origin.x = Double(index) * metrics.step
+        // edge is the offset from the first cover centred. A scroll that isn't a swipe (sent
+        // to a cover) keeps its cover; a swipe is judged from where the finger let go, not
+        // where the system would coast to. `TargetContext.velocity` comes in points per
+        // millisecond (UIScrollView's units).
+        guard let offset = metrics.snappedOffset(
+            proposed: Double(target.rect.minX),
+            start: tracker.start,
+            release: tracker.offset,
+            velocity: Double(context.velocity.dx),
+            count: count
+        ) else { return }
+        target.rect.origin.x = CGFloat(offset)
     }
-
-    /// `TargetContext.velocity` comes in points per millisecond (UIScrollView's units).
-    static let velocityScale: Double = 1000
 }
