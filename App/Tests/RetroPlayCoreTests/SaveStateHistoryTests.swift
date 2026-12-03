@@ -65,28 +65,86 @@ final class SaveStateHistoryTests: XCTestCase {
         XCTAssertFalse(SaveStateStore.quickSaveExists(system: .nds, gameID: gameID, paths: paths))
     }
 
-    func testResolvedEntriesPreferNewerPendingQuickSave() throws {
+    /// A pending save left by a commit interrupted mid-rotation is listed first, with slot 0 still listed as a fallback.
+    func testInterruptedCommitListsPendingFirstAndKeepsSlotZero() throws {
         let (paths, cleanup) = try makeSandboxPaths()
         defer { cleanup() }
         let gameID = UUID()
 
         let committed = try SaveStateStore.quickSaveURL(system: .gba, gameID: gameID, paths: paths)
         try Data("committed".utf8).write(to: committed)
+        let pending = committed.deletingLastPathComponent().appendingPathComponent("quick.pending.state")
+        try Data("pending".utf8).write(to: pending)
+
+        let entries = SaveStateStore.resolvedEntries(system: .gba, gameID: gameID, paths: paths)
+        XCTAssertEqual(try entries.map { try String(contentsOf: $0.url, encoding: .utf8) }, ["pending", "committed"])
+        XCTAssertEqual(entries.map(\.slot), [0, 0])
+        XCTAssertEqual(Set(entries.map(\.id)).count, entries.count)
+    }
+
+    /// The core's in-progress file is never listed, so a crash mid-write cannot hide or replace slot 0 (invariant S1).
+    func testPartialWriteNeverShadowsCommittedSave() throws {
+        let (paths, cleanup) = try makeSandboxPaths()
+        defer { cleanup() }
+        let gameID = UUID()
+
+        let committed = try SaveStateStore.quickSaveURL(system: .gba, gameID: gameID, paths: paths)
+        try Data("good".utf8).write(to: committed)
         try FileManager.default.setAttributes(
             [.modificationDate: Date(timeIntervalSince1970: 100)],
             ofItemAtPath: committed.path
         )
-
-        let pending = try SaveStateStore.stagingSaveURL(system: .gba, gameID: gameID, paths: paths)
-        try Data("pending".utf8).write(to: pending)
-        try FileManager.default.setAttributes(
-            [.modificationDate: Date(timeIntervalSince1970: 200)],
-            ofItemAtPath: pending.path
-        )
+        let staged = try SaveStateStore.stagingSaveURL(system: .gba, gameID: gameID, paths: paths)
+        try Data("partial".utf8).write(to: staged)
 
         let entries = SaveStateStore.resolvedEntries(system: .gba, gameID: gameID, paths: paths)
-        XCTAssertEqual(try String(contentsOf: entries[0].url, encoding: .utf8), "pending")
-        XCTAssertEqual(entries[0].slot, 0)
+        XCTAssertEqual(entries.map(\.url), [committed])
+        XCTAssertNotEqual(staged.lastPathComponent, "quick.pending.state")
+    }
+
+    /// The next save first finishes a commit a crash interrupted mid-rotation, so no save is lost (model counterexample at ea4f143).
+    func testNextSavePromotesPendingLeftByInterruptedCommit() throws {
+        let (paths, cleanup) = try makeSandboxPaths()
+        defer { cleanup() }
+        let gameID = UUID()
+        let dir = SaveStateStore.quickSaveDirectory(system: .gba, gameID: gameID, paths: paths)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        // Crash after quick-2 moved to quick-3 and before quick-1 moved to quick-2.
+        let crashed = [
+            "quick.state": "v4", "quick-1.state": "v3", "quick-3.state": "v2",
+            "quick-4.state": "v1", "quick.pending.state": "v5",
+        ]
+        for (name, value) in crashed {
+            try Data(value.utf8).write(to: dir.appendingPathComponent(name))
+        }
+
+        let staged = try SaveStateStore.stagingSaveURL(system: .gba, gameID: gameID, paths: paths)
+        try Data("v6".utf8).write(to: staged)
+        try SaveStateStore.commitStagedQuickSave(staged, system: .gba, gameID: gameID, paths: paths)
+
+        let entries = SaveStateStore.resolvedEntries(system: .gba, gameID: gameID, paths: paths)
+        XCTAssertEqual(
+            try entries.map { try String(contentsOf: $0.url, encoding: .utf8) },
+            ["v6", "v5", "v4", "v3", "v2"]
+        )
+    }
+
+    /// A failed save drops only the core's partial file and keeps every committed slot.
+    func testDiscardAfterFailedSaveKeepsCommittedSlots() throws {
+        let (paths, cleanup) = try makeSandboxPaths()
+        defer { cleanup() }
+        let gameID = UUID()
+
+        let committed = try SaveStateStore.quickSaveURL(system: .gba, gameID: gameID, paths: paths)
+        try Data("good".utf8).write(to: committed)
+        let staged = try SaveStateStore.stagingSaveURL(system: .gba, gameID: gameID, paths: paths)
+        try Data("partial".utf8).write(to: staged)
+
+        SaveStateStore.discardPendingQuickSave(system: .gba, gameID: gameID, paths: paths)
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: staged.path))
+        XCTAssertEqual(SaveStateStore.resolvedEntries(system: .gba, gameID: gameID, paths: paths).map(\.url), [committed])
+        XCTAssertEqual(try String(contentsOf: committed, encoding: .utf8), "good")
     }
 
     func testNewestEntryFallsBackToOldestSlotWhenLatestMissing() throws {
@@ -272,39 +330,6 @@ final class SaveStateHistoryTests: XCTestCase {
         XCTAssertEqual(outcome, .ready)
         XCTAssertTrue(core.pauseCalled)
         XCTAssertTrue(core.stopCalled)
-    }
-
-    func testDiscardPendingQuickSaveStopsFailedWriteFromShadowingCommittedSlot() throws {
-        let (paths, cleanup) = try makeSandboxPaths()
-        defer { cleanup() }
-        let gameID = UUID()
-
-        let committed = try SaveStateStore.quickSaveURL(system: .gba, gameID: gameID, paths: paths)
-        try Data("good".utf8).write(to: committed)
-        try FileManager.default.setAttributes(
-            [.modificationDate: Date(timeIntervalSince1970: 100)],
-            ofItemAtPath: committed.path
-        )
-
-        let pending = try SaveStateStore.stagingSaveURL(system: .gba, gameID: gameID, paths: paths)
-        try Data("partial".utf8).write(to: pending)
-        try FileManager.default.setAttributes(
-            [.modificationDate: Date(timeIntervalSince1970: 200)],
-            ofItemAtPath: pending.path
-        )
-
-        XCTAssertEqual(
-            SaveStateStore.resolvedEntries(system: .gba, gameID: gameID, paths: paths).first?.url,
-            pending
-        )
-
-        SaveStateStore.discardPendingQuickSave(system: .gba, gameID: gameID, paths: paths)
-
-        let entries = SaveStateStore.resolvedEntries(system: .gba, gameID: gameID, paths: paths)
-        XCTAssertEqual(entries.count, 1)
-        XCTAssertEqual(entries[0].slot, 0)
-        XCTAssertEqual(entries[0].url, committed)
-        XCTAssertEqual(try String(contentsOf: committed, encoding: .utf8), "good")
     }
 
     private func makeSandboxPaths() throws -> (SavePaths, () -> Void) {

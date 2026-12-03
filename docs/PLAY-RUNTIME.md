@@ -40,7 +40,7 @@ Drivers get `SavePaths` and pick their file from it, so battery-save import (`Sa
 | N64 | `Saves/n64/<rom name>.srm` (`n64SRAMURL`, EEPROM/SRAM/Flash/Pak) | `retro_serialize` |
 | PSP | memory stick `Saves/psp-memstick` (`PSP/SAVEDATA`; must not be named "psp", see `SavePaths.pspMemstickDirectory`) | PPSSPP state |
 
-Battery saves are flushed periodically, on pause, when the app backgrounds and on quit. Save states live in `States/<system>/<game id>/`: `quick.state` is the newest and `quick-1` … `quick-4` are older ones (hold Load in the pause menu). A save is written to `quick.pending.state` first and only then rotated in, so a failed save never destroys the previous one. Leaving a game auto-saves; opening it again resumes from that save.
+Battery saves are flushed periodically, on pause, when the app backgrounds and on quit. Save states live in `States/<system>/<game id>/`: `quick.state` is the newest and `quick-1` … `quick-4` are older ones (hold Load in the pause menu). The core writes a save to `quick.writing.state` (never loaded); only a finished write is renamed to `quick.pending.state` and then rotated in, so a failed or interrupted save never hides or destroys the previous one, and a pending file left by a crash is rotated in by the next save (checked by `Scripts/invariants/save_state_rotation.py`). Leaving a game auto-saves; opening it again resumes from that save.
 
 PSP save dialogs: the bridge reports the system as not headless and points PPSSPP at the bundled `assets/ppge_atlas.zim`, so SAVEDATA text and button icons draw. A recoverable CPU error inside a dialog is continued; an unrecoverable one stops the core and Play says so.
 

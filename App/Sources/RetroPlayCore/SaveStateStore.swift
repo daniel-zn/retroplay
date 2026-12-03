@@ -11,7 +11,8 @@ public enum SaveStateStore: Sendable {
         public let url: URL
         public let modifiedAt: Date?
 
-        public var id: Int { slot }
+        /// The file, not the slot: a pending save and slot 0 can both be listed as slot 0.
+        public var id: URL { url }
 
         public init(slot: Int, url: URL, modifiedAt: Date?) {
             self.slot = slot
@@ -45,7 +46,10 @@ public enum SaveStateStore: Sendable {
         return saveURL(slot: 0, directory: dir)
     }
 
-    /// A temporary destination lets the core finish writing before the previous saves rotate.
+    /// The core writes here, in place, so this file may be partial and is never loaded.
+    /// Only a finished write is renamed to `quick.pending.state` (`commitStagedQuickSave`), so a
+    /// pending file is always complete. A pending file left by a crash is promoted here first.
+    /// Crash-point model: `Scripts/invariants/save_state_rotation.py` (docs/invariants.md S1).
     public static func stagingSaveURL(
         system: SystemID,
         gameID: UUID,
@@ -54,7 +58,10 @@ public enum SaveStateStore: Sendable {
     ) throws -> URL {
         let dir = quickSaveDirectory(system: system, gameID: gameID, paths: paths)
         try fileManager.createDirectory(at: dir, withIntermediateDirectories: true)
-        let url = dir.appendingPathComponent("quick.pending.state", isDirectory: false)
+        if fileManager.fileExists(atPath: pendingSaveURL(directory: dir).path) {
+            try rotateInPending(directory: dir, fileManager: fileManager)
+        }
+        let url = writingSaveURL(directory: dir)
         if fileManager.fileExists(atPath: url.path) {
             try fileManager.removeItem(at: url)
         }
@@ -75,6 +82,15 @@ public enum SaveStateStore: Sendable {
 
         let dir = quickSaveDirectory(system: system, gameID: gameID, paths: paths)
         try fileManager.createDirectory(at: dir, withIntermediateDirectories: true)
+        // `stagingSaveURL` already promoted any earlier pending file, so this cannot replace one.
+        try fileManager.moveItem(at: stagedURL, to: pendingSaveURL(directory: dir))
+        try rotateInPending(directory: dir, fileManager: fileManager)
+    }
+
+    /// Shifts slots 0...3 one older (dropping slot 4) and renames the pending file to slot 0.
+    /// Every step is one rename or unlink, so a crash between steps leaves the pending file to
+    /// finish the job on the next save.
+    private static func rotateInPending(directory dir: URL, fileManager: FileManager) throws {
         for destinationSlot in stride(from: maximumSaveCount - 1, through: 1, by: -1) {
             let source = saveURL(slot: destinationSlot - 1, directory: dir)
             let destination = saveURL(slot: destinationSlot, directory: dir)
@@ -85,7 +101,7 @@ public enum SaveStateStore: Sendable {
                 try fileManager.moveItem(at: source, to: destination)
             }
         }
-        try fileManager.moveItem(at: stagedURL, to: saveURL(slot: 0, directory: dir))
+        try fileManager.moveItem(at: pendingSaveURL(directory: dir), to: saveURL(slot: 0, directory: dir))
     }
 
     /// Existing saves in deterministic newest-to-oldest slot order. Missing slots are skipped.
@@ -101,7 +117,8 @@ public enum SaveStateStore: Sendable {
         }
     }
 
-    /// Committed slots plus a staged `quick.pending.state` when it is newer than slot 0.
+    /// A `quick.pending.state` left by an interrupted commit (always complete, and newer than
+    /// every slot), then the committed slots. Slot 0 stays listed after it as a fallback.
     public static func resolvedEntries(
         system: SystemID,
         gameID: UUID,
@@ -109,11 +126,10 @@ public enum SaveStateStore: Sendable {
         fileManager: FileManager = .default
     ) -> [Entry] {
         let dir = quickSaveDirectory(system: system, gameID: gameID, paths: paths)
-        var committed = entries(system: system, gameID: gameID, paths: paths, fileManager: fileManager)
-        guard let pending = pendingEntryIfPreferred(directory: dir, fileManager: fileManager) else {
+        let committed = entries(system: system, gameID: gameID, paths: paths, fileManager: fileManager)
+        guard let pending = pendingEntry(directory: dir, fileManager: fileManager) else {
             return committed
         }
-        committed.removeAll { $0.slot == 0 }
         return [pending] + committed
     }
 
@@ -157,8 +173,8 @@ public enum SaveStateStore: Sendable {
         try fileManager.removeItem(at: dir)
     }
 
-    /// Drops an in-flight `quick.pending.state` after a failed quick-save so a partial write
-    /// cannot shadow a good committed slot 0 on the next load/auto-resume.
+    /// Drops the core's in-progress file after a failed quick-save. A complete
+    /// `quick.pending.state` is kept: it is promoted on the next save.
     public static func discardPendingQuickSave(
         system: SystemID,
         gameID: UUID,
@@ -166,8 +182,7 @@ public enum SaveStateStore: Sendable {
         fileManager: FileManager = .default
     ) {
         let dir = quickSaveDirectory(system: system, gameID: gameID, paths: paths)
-        let pendingURL = pendingSaveURL(directory: dir)
-        try? fileManager.removeItem(at: pendingURL)
+        try? fileManager.removeItem(at: writingSaveURL(directory: dir))
     }
 
     private static func saveURL(slot: Int, directory: URL) -> URL {
@@ -178,6 +193,10 @@ public enum SaveStateStore: Sendable {
 
     private static func pendingSaveURL(directory: URL) -> URL {
         directory.appendingPathComponent("quick.pending.state", isDirectory: false)
+    }
+
+    private static func writingSaveURL(directory: URL) -> URL {
+        directory.appendingPathComponent("quick.writing.state", isDirectory: false)
     }
 
     private static func entryIfPresent(
@@ -195,7 +214,7 @@ public enum SaveStateStore: Sendable {
         return Entry(slot: slot, url: url, modifiedAt: modifiedAt)
     }
 
-    private static func pendingEntryIfPreferred(
+    private static func pendingEntry(
         directory: URL,
         fileManager: FileManager
     ) -> Entry? {
@@ -204,18 +223,8 @@ public enum SaveStateStore: Sendable {
         guard fileManager.fileExists(atPath: pendingURL.path, isDirectory: &isDirectory),
               !isDirectory.boolValue
         else { return nil }
-
-        let pendingModifiedAt = try? pendingURL.resourceValues(forKeys: [.contentModificationDateKey])
+        let modifiedAt = try? pendingURL.resourceValues(forKeys: [.contentModificationDateKey])
             .contentModificationDate
-        let committedURL = saveURL(slot: 0, directory: directory)
-        guard fileManager.fileExists(atPath: committedURL.path) else {
-            return Entry(slot: 0, url: pendingURL, modifiedAt: pendingModifiedAt)
-        }
-        let committedModifiedAt = try? committedURL.resourceValues(forKeys: [.contentModificationDateKey])
-            .contentModificationDate
-        guard (pendingModifiedAt ?? .distantPast) > (committedModifiedAt ?? .distantPast) else {
-            return nil
-        }
-        return Entry(slot: 0, url: pendingURL, modifiedAt: pendingModifiedAt)
+        return Entry(slot: 0, url: pendingURL, modifiedAt: modifiedAt)
     }
 }

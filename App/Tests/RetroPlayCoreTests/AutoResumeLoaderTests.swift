@@ -198,7 +198,8 @@ final class AutoResumeLoaderTests: XCTestCase {
             ofItemAtPath: committed.path
         )
 
-        let pending = try SaveStateStore.stagingSaveURL(system: .psp, gameID: gameID, paths: paths)
+        // Left by a crash after the core finished and before the commit's last rename.
+        let pending = committed.deletingLastPathComponent().appendingPathComponent("quick.pending.state")
         try Data("pending".utf8).write(to: pending)
         try FileManager.default.setAttributes(
             [.modificationDate: Date(timeIntervalSince1970: 200)],
