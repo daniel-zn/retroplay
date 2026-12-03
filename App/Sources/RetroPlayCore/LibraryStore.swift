@@ -530,12 +530,12 @@ public final class LibraryStore: ObservableObject {
     ) -> [StagedFile] {
         let fileManager = FileManager.default
         let covers = CoverArtStore(fileManager: fileManager, paths: paths)
-        var known = existing
+        let known = DuplicateIndex(existing)
         var staged: [StagedFile] = []
         for job in jobs {
             let result = stageFile(job, known: known, paths: paths, importer: importer, fileManager: fileManager, control: control)
             if case .added(let entry, let destination) = result {
-                known.append(ExistingFile(url: destination, name: job.destinationName))
+                known.add(ExistingFile(url: destination, name: job.destinationName))
                 _ = try? covers.installFromGameFile(
                     gameID: entry.id,
                     fileURL: destination,
@@ -549,7 +549,7 @@ public final class LibraryStore: ObservableObject {
 
     nonisolated private static func stageFile(
         _ job: ImportJob,
-        known: [ExistingFile],
+        known: DuplicateIndex,
         paths: SavePaths,
         importer: ROMImporter,
         fileManager: FileManager,
@@ -566,7 +566,7 @@ public final class LibraryStore: ObservableObject {
             // A coordinated read makes iCloud Drive (or an SMB share) fetch the file before it
             // is read; a cancel ends the read, the copy inside it, and the coordination.
             return try CoordinatedRead.run(job.source, cancellation) { source -> StagedFile in
-                if Self.isDuplicate(source, originalName: job.originalName, of: known) {
+                if known.contains(source, originalName: job.originalName) {
                     return .duplicate(job.originalName)
                 }
 
@@ -741,20 +741,47 @@ public final class LibraryStore: ObservableObject {
 
     // MARK: - Duplicate detection
 
-    /// Same size and name as a library file, or same size and same first/last 64 KB.
-    nonisolated static func isDuplicate(_ source: URL, originalName: String, of existing: [ExistingFile]) -> Bool {
-        guard let size = fileSize(source) else { return false }
-        var sourcePrint: Data?
-        for file in existing {
-            guard fileSize(file.url) == size else { continue }
-            if file.name == originalName { return true }
-            if sourcePrint == nil {
-                sourcePrint = fingerprint(of: source)
-                if sourcePrint == nil { return false }
-            }
-            if fingerprint(of: file.url) == sourcePrint { return true }
+    /// The library's files by size, for the duplicate check: a pick is a duplicate when a file
+    /// of the same size has its name or the same first/last 64 KB. Each library file is measured
+    /// once per batch and its fingerprint read at most once, however many picks share its size.
+    /// (GBA and DS games come in a handful of sizes, so checking every pick against every file
+    /// re-read the same files once per pick: a 200-game batch into a 1,000-game library read
+    /// tens of thousands of fingerprints.)
+    /// A class: the check runs inside the coordinated read's (escaping) closure.
+    final class DuplicateIndex {
+        private var bySize: [Int64: [ExistingFile]] = [:]
+        /// Fingerprints read so far, by path (nil: unreadable).
+        private var prints: [String: Data?] = [:]
+        /// Library files whose fingerprint was read (tests count them).
+        private(set) var fingerprintReads = 0
+
+        init(_ files: [ExistingFile]) {
+            for file in files { add(file) }
         }
-        return false
+
+        /// A file that is in the library now (a missing file never matches).
+        func add(_ file: ExistingFile) {
+            guard let size = LibraryStore.fileSize(file.url) else { return }
+            bySize[size, default: []].append(file)
+        }
+
+        func contains(_ source: URL, originalName: String) -> Bool {
+            guard let size = LibraryStore.fileSize(source), let sameSize = bySize[size] else { return false }
+            if sameSize.contains(where: { $0.name == originalName }) { return true }
+            guard let sourcePrint = LibraryStore.fingerprint(of: source) else { return false }
+            for file in sameSize where fingerprint(of: file.url) == sourcePrint {
+                return true
+            }
+            return false
+        }
+
+        private func fingerprint(of url: URL) -> Data? {
+            if let known = prints[url.path] { return known }
+            let found = LibraryStore.fingerprint(of: url)
+            fingerprintReads += 1
+            prints[url.path] = found
+            return found
+        }
     }
 
     nonisolated static func fileSize(_ url: URL) -> Int64? {
