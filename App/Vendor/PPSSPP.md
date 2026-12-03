@@ -3,7 +3,7 @@
 RetroPlay's PSP core is [PPSSPP](https://www.ppsspp.org) ([hrydgard/ppsspp](https://github.com/hrydgard/ppsspp),
 GPL-2.0-or-later). The exact revision and submodule states are in [`SOURCES.md`](SOURCES.md).
 
-- CPU: IR interpreter (`CPUCore = 2`), no JIT, as iOS requires. See `PPSSPPDefaults`.
+- CPU: IR interpreter (`CPUCore = 2`), no JIT, as iOS requires. Set in `RetroPlayPPSSPPBridge.mm`.
 - GPU: PPSSPP's Vulkan backend on [MoltenVK](https://github.com/KhronosGroup/MoltenVK) (linked
   statically, like PPSSPP's own App Store build), rendering into IOSurfaces that the app shows
   directly. The software renderer remains as a fallback (see "GPU rendering" below).

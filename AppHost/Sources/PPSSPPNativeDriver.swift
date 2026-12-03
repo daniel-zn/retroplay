@@ -31,11 +31,7 @@ public final class PPSSPPNativeDriver: NativeEmulatorDriver {
         try saves.ensureDirectories()
         let save = saves.pspMemstickDirectory
         let cache = saves.cacheDirectory.appendingPathComponent("psp", isDirectory: true)
-        try PPSSPPHostConfig.ensureMemstickDefaults(at: save)
         try FileManager.default.createDirectory(at: cache, withIntermediateDirectories: true)
-        guard PPSSPPHostConfig.memstickLooksReady(at: save) else {
-            throw EmulatorCoreError.romLoadFailed("PSP memstick folders are not ready under Saves/psp-memstick.")
-        }
 
         guard let created = rp_ppsspp_create(save.path, cache.path) else {
             throw EmulatorCoreError.romLoadFailed("PPSSPP could not start")

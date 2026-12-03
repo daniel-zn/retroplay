@@ -27,14 +27,12 @@ int64_t System_GetPropertyInt(SystemProperty prop) {
     return -1;
 }
 float System_GetPropertyFloat(SystemProperty) { return -1.0f; }
-extern "C" bool rp_ppsspp_reports_system_headless(void);
-
 bool System_GetPropertyBool(SystemProperty prop) {
     switch (prop) {
     case SYSPROP_IS_HEADLESS:
         // Official iOS and libretro return false here. With true, __PPGeInit skips
         // ppge_atlas.zim and SAVEDATA dialog labels and button icons never draw.
-        return rp_ppsspp_reports_system_headless();
+        return false;
     case SYSPROP_CAN_JIT: return false;  // App Store path
     default: return false;
     }

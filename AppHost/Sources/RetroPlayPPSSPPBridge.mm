@@ -79,8 +79,6 @@ void setError(char *errorOut, size_t errorOutLen, const std::string &msg) {
     std::snprintf(errorOut, errorOutLen, "%s", msg.c_str());
 }
 
-extern "C" bool rp_ppsspp_enables_software_renderer(void);
-
 /// Present the PSP picture 1:1 into an image exactly the internal render size; Core Animation
 /// scales that on screen (the app's Smooth Screen picks nearest or linear), so PPSSPP's own
 /// output pass is a straight copy with no filtering, cropping or letterboxing.
@@ -153,7 +151,7 @@ void applyRetroPlayHostConfig(BridgeState *bridge) {
     // Software rendering only when the GPU path is unavailable. PPGeDrawCurrentText uses 512
     // texture windows only when this flag is set; without it the software sampler clamps the
     // 2048-wide atlas and SAVEDATA dialog text draws as garbage (the GPU samples it fine).
-    g_Config.bSoftwareRendering = !bridge->graphics && rp_ppsspp_enables_software_renderer();
+    g_Config.bSoftwareRendering = !bridge->graphics;
     if (bridge->graphics) {
         applyHardwareRenderingConfig();
         // The host picks the resolution (Options, or Auto from the screen), not a game ini.
