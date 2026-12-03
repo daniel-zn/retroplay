@@ -6,7 +6,7 @@
 
 **Touch Screen:** touch the bottom half of the game video directly (it maps to 256×192). The separate touch panel under the pad is gone.
 
-See also [`CONTROLS-N64.md`](CONTROLS-N64.md). Combined pointer: [`CONTROLS-N64-NDS.md`](CONTROLS-N64-NDS.md).
+See also [`CONTROLS-N64.md`](CONTROLS-N64.md).
 
 ---
 

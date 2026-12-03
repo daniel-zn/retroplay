@@ -5,10 +5,10 @@ Native cores are linked in the **app target** (`AppHost/`), never here — the p
 
 ```
 App/
-  Package.swift                     # iOS 18 (+ macOS 15 so `swift test` can run RetroPlayCore)
+  Package.swift                     # iOS 26 (+ macOS 15 so `swift test` can run RetroPlayCore)
   Sources/
     RetroPlayCore/
-      SystemID.swift                # gba, n64, nds, psp + screen size, aspect, refresh rate
+      SystemID.swift                # the nine systems + aspect, refresh rate
       EmulatorCore.swift            # EmulatorCore protocol, NativeEmulatorCore, CoreFactory
       LibraryStore.swift            # Documents/library.json + Documents/ROMs copies
       SaveStateStore.swift          # Documents/Saves/<system>/<game>/ (quick.state, battery saves)

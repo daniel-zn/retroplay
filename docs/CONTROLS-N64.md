@@ -4,7 +4,7 @@
 **Scope:** Authentic Nintendo 64 pad for RetroPlay Play UI. Portrait-first. Landscape kept working, not the design target.  
 **Code:** `ConsolePad` (`App/Sources/RetroPlayApp/Controls/ConsolePad.swift`) drawn by `PadControls`; touches handled by `PadTouchSurface`. See [`PLAY-RUNTIME.md`](PLAY-RUNTIME.md). Bits: `N64Input` + Control Stick (−1…1) → `EmulatorInputState`. On the touch pad the stick takes the big left-hand spot with the D-pad under it; L and Z sit on the left shoulder row.
 
-See also [`CONTROLS-NDS.md`](CONTROLS-NDS.md). Combined pointer: [`CONTROLS-N64-NDS.md`](CONTROLS-N64-NDS.md).
+See also [`CONTROLS-NDS.md`](CONTROLS-NDS.md).
 
 ---
 
