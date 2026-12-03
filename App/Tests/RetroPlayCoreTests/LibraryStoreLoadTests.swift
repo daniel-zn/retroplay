@@ -18,6 +18,33 @@ final class LibraryStoreLoadTests: XCTestCase {
         XCTAssertNotNil(store.libraryLoadFailureMessage)
     }
 
+    /// One row this build can't decode (a system from a newer build) loads the other rows and is written back unchanged (invariant P1).
+    func testUnreadableRowKeepsOtherRowsAndSurvivesSave() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("rp-load-row-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+
+        let goodID = UUID(), futureID = UUID()
+        let json = """
+        [
+          {"id":"\(goodID.uuidString)","displayName":"Good","systemID":"gba","relativePath":"Good.gba","dateAdded":"2026-01-01T00:00:00Z"},
+          {"id":"\(futureID.uuidString)","displayName":"Future","systemID":"gb","relativePath":"Future.gb","dateAdded":"2026-01-02T00:00:00Z"}
+        ]
+        """
+        let store = LibraryStore(fileManager: fm, documentsDirectoryURL: root)
+        try Data(json.utf8).write(to: store.libraryFileURL)
+        store.load()
+
+        XCTAssertEqual(store.games.map(\.id), [goodID])
+        XCTAssertNil(store.libraryLoadFailureMessage)
+
+        try store.save()
+        let saved = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: store.libraryFileURL)) as? [[String: Any]])
+        XCTAssertEqual(Set(saved.compactMap { $0["id"] as? String }), [goodID.uuidString, futureID.uuidString])
+        XCTAssertEqual(saved.first { $0["id"] as? String == futureID.uuidString }?["systemID"] as? String, "gb")
+    }
+
     func testMissingLibraryClearsLoadFailure() throws {
         let fm = FileManager.default
         let root = fm.temporaryDirectory.appendingPathComponent("rp-load-missing-\(UUID().uuidString)", isDirectory: true)

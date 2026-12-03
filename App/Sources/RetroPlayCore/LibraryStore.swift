@@ -49,6 +49,8 @@ public final class LibraryStore: ObservableObject {
     @Published public private(set) var missingGameIDs: Set<UUID> = []
     /// Copy of an unreadable `library.json`, taken before anything could overwrite it.
     public private(set) var corruptLibraryBackupURL: URL?
+    /// library.json rows this build can't decode, as written; `save()` writes them back.
+    private var unreadableRows: [Data] = []
 
     private let fileManager: FileManager
     private let importer: ROMImporter
@@ -123,8 +125,26 @@ public final class LibraryStore: ObservableObject {
         }
         do {
             let data = try Data(contentsOf: libraryFileURL)
-            var loaded = try decoder.decode([LibraryGame].self, from: data)
-                .sorted { $0.dateAdded > $1.dateAdded }
+            // Row by row: one row this build can't read (a system from a newer build) must not
+            // empty the library. It is kept as written and saved back unchanged (invariant P1).
+            guard let rows = try JSONSerialization.jsonObject(with: data) as? [Any] else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+            var loaded: [LibraryGame] = []
+            unreadableRows = []
+            for row in rows {
+                let rowData = try JSONSerialization.data(withJSONObject: row)
+                if let game = try? decoder.decode(LibraryGame.self, from: rowData) {
+                    loaded.append(game)
+                } else {
+                    unreadableRows.append(rowData)
+                }
+            }
+            if !unreadableRows.isEmpty {
+                NSLog("RP_LIBRARY kept %ld unreadable rows", unreadableRows.count)
+                backUpCorruptLibrary()
+            }
+            loaded.sort { $0.dateAdded > $1.dateAdded }
             let renamed = Self.cleanLegacyDisplayNames(&loaded)
             let identified = identifyCSOGames(&loaded)
             games = loaded
@@ -210,7 +230,11 @@ public final class LibraryStore: ObservableObject {
 
     public func save() throws {
         try ensureDirectories()
-        let data = try encoder.encode(games)
+        var data = try encoder.encode(games)
+        if !unreadableRows.isEmpty, var rows = try JSONSerialization.jsonObject(with: data) as? [Any] {
+            rows += try unreadableRows.map { try JSONSerialization.jsonObject(with: $0) }
+            data = try JSONSerialization.data(withJSONObject: rows, options: [.prettyPrinted, .sortedKeys])
+        }
         try data.write(to: libraryFileURL, options: [.atomic])
     }
 
