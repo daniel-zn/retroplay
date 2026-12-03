@@ -47,15 +47,22 @@ public enum GameArtifactCleanup: Sendable {
         let tracks = romURL.pathExtension.lowercased() == "cue"
             ? CueSheet.referencedFiles(at: romURL)
             : []
-        attempt("game file") {
-            try removeItemIfPresent(romURL, fileManager: fileManager)
+        // Another row's game file or cue track is kept: a sheet dropped into Games/ can name a
+        // .bin that is already its own row (invariant F3).
+        let usedByOthers = filesUsed(by: others, paths: paths)
+        func isUsedByOthers(_ url: URL) -> Bool {
+            usedByOthers.contains(url.standardizedFileURL.path.lowercased())
+        }
+        if !isUsedByOthers(romURL) {
+            attempt("game file") {
+                try removeItemIfPresent(romURL, fileManager: fileManager)
+            }
         }
         for track in tracks {
+            let trackURL = romURL.deletingLastPathComponent().appendingPathComponent(track)
+            guard !isUsedByOthers(trackURL) else { continue }
             attempt("disc track") {
-                try removeItemIfPresent(
-                    romURL.deletingLastPathComponent().appendingPathComponent(track),
-                    fileManager: fileManager
-                )
+                try removeItemIfPresent(trackURL, fileManager: fileManager)
             }
         }
         let folder = romURL.deletingLastPathComponent()
@@ -231,6 +238,21 @@ public enum GameArtifactCleanup: Sendable {
                 try removeItemIfPresent(item, fileManager: fileManager)
             }
         }
+    }
+
+    /// Lower-cased standardized paths of the other rows' game files and their cue tracks.
+    private static func filesUsed(by games: [LibraryGame], paths: SavePaths) -> Set<String> {
+        var used = Set<String>()
+        for game in games {
+            let url = paths.gameROMURL(forRelativePath: game.relativePath)
+            used.insert(url.standardizedFileURL.path.lowercased())
+            guard url.pathExtension.lowercased() == "cue" else { continue }
+            for track in CueSheet.referencedFiles(at: url) {
+                let trackURL = url.deletingLastPathComponent().appendingPathComponent(track)
+                used.insert(trackURL.standardizedFileURL.path.lowercased())
+            }
+        }
+        return used
     }
 
     private static func removeItemIfPresent(_ url: URL, fileManager: FileManager) throws {
