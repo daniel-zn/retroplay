@@ -143,17 +143,6 @@ static void video_refresh(const void *data, unsigned width, unsigned height, siz
     gHost->frameH = h;
     retroplay::convertFrame(gHost->rgba, data, w, h, pitch, gHost->pixelFormat);
     gHost->newFrame = true;
-#if DEBUG
-    static int logged = 0;
-    if (logged < 3 || (logged < 400 && logged % 120 == 0)) {
-        size_t lit = 0;
-        for (size_t i = 0; i < gHost->rgba.size(); i += 4)
-            if (gHost->rgba[i] | gHost->rgba[i + 1] | gHost->rgba[i + 2]) lit++;
-        NSLog(@"RP_LIBRETRO %s frame %d: %dx%d pitch %zu format %d, %zu lit pixels",
-              gHost->name.c_str(), logged, w, h, pitch, (int)gHost->pixelFormat, lit);
-    }
-    logged++;
-#endif
 }
 
 // Core messages go to the unified log (Console, `log stream`), like the rest of the app.

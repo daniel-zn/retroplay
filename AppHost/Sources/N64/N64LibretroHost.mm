@@ -257,7 +257,6 @@ static bool createGL(N64HostHandle *h) {
     glViewport(0, 0, h->fbW, h->fbH);
     glClearColor(1.f, 0.f, 1.f, 1.f);
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
-    fprintf(stderr, "N64Host: FBO cleared magenta\n");
     h->contextReady = true;
     return true;
 }
