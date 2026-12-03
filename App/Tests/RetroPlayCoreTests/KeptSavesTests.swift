@@ -170,6 +170,16 @@ final class KeptSavesTests: XCTestCase {
             + le32(keyOffset) + le32(valueOffset) + le32(entries.count) + table + keys + values
     }
 
+    /// A save slot's PARAM.SFO handed over as a slice of a larger Data reads the same TITLE (invariant D9).
+    func testParamSFOTitleFromSlicedData() {
+        let sfo = paramSFO(title: "Test Game", directory: "ULUS10041DATA00")
+        let padded = Data(repeating: 0xEE, count: 37) + sfo + Data(repeating: 0xEE, count: 5)
+        let slice = padded[37..<(37 + sfo.count)]
+        XCTAssertNotEqual(slice.startIndex, 0)
+        XCTAssertEqual(PSPParamSFO.title(from: slice), PSPParamSFO.title(from: sfo))
+        XCTAssertEqual(PSPParamSFO.title(from: slice), "Test Game")
+    }
+
     func testKeptPSPSaveIsListedByItsTitleAndShowsForItsGame() throws {
         let slot = pick.appendingPathComponent("SAVEDATA/ULUS10041DATA00", isDirectory: true)
         try fm.createDirectory(at: slot, withIntermediateDirectories: true)
