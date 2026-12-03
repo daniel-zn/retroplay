@@ -49,20 +49,6 @@ enum RetroPlayTheme {
         }
     }
 
-    static func systemSymbol(_ id: SystemID) -> String {
-        switch id {
-        case .gba: return "gamecontroller.fill"
-        case .n64: return "n.circle.fill"
-        case .nds: return "rectangle.split.2x1.fill"
-        case .psp: return "ipod"
-        case .nes: return "dpad.fill"
-        case .snes: return "s.circle.fill"
-        case .genesis: return "g.circle.fill"
-        case .atari7800: return "a.circle.fill"
-        case .ps1: return "opticaldisc.fill"
-        }
-    }
-
     static func shortName(_ id: SystemID) -> String {
         switch id {
         case .gba: return "GBA"
@@ -103,12 +89,6 @@ enum RetroPlayTheme {
         case .atari7800: return Color(red: 0.32, green: 0.18, blue: 0.06)
         case .ps1: return Color(red: 0.18, green: 0.19, blue: 0.22)
         }
-    }
-
-    static func elevatedCard(for scheme: ColorScheme) -> Color {
-        scheme == .dark
-            ? Color(red: 0.16, green: 0.16, blue: 0.18)
-            : Color(uiColor: .systemBackground)
     }
 }
 

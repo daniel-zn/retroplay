@@ -42,8 +42,6 @@ enum PadPalette {
         static let x = Color(red: 0.32, green: 0.52, blue: 0.88)
         static let y = Color(red: 0.28, green: 0.68, blue: 0.42)
         static let shoulder = Color(red: 0.42, green: 0.44, blue: 0.48)
-        static let touchBezel = Color(red: 0.52, green: 0.54, blue: 0.58)
-        static let touchGlass = Color(red: 0.08, green: 0.09, blue: 0.11)
         static let ink = Color.white.opacity(0.94)
         static let inkDark = Color(red: 0.12, green: 0.12, blue: 0.14)
     }
@@ -120,27 +118,6 @@ enum PadPalette {
 }
 
 // MARK: - Shapes
-
-struct PlusShape: Shape {
-    var armThickness: CGFloat
-
-    func path(in rect: CGRect) -> Path {
-        let t = min(armThickness, rect.width, rect.height)
-        let x0 = rect.midX - t / 2
-        let y0 = rect.midY - t / 2
-        let radius = t * 0.22
-        var path = Path()
-        path.addRoundedRect(
-            in: CGRect(x: x0, y: rect.minY, width: t, height: rect.height),
-            cornerSize: CGSize(width: radius, height: radius)
-        )
-        path.addRoundedRect(
-            in: CGRect(x: rect.minX, y: y0, width: rect.width, height: t),
-            cornerSize: CGSize(width: radius, height: radius)
-        )
-        return path
-    }
-}
 
 /// Regular octagon with flats on the cardinals (N64 Control Stick gate).
 struct RegularOctagon: Shape {

@@ -266,14 +266,6 @@ struct CoverBoxTextures {
         }
     }
 
-    private func faceSize(_ face: CoverBoxEntity.Face) -> CGSize {
-        switch face {
-        case .front, .back: return size
-        case .left, .right: return CGSize(width: depth, height: size.height)
-        case .top, .bottom: return CGSize(width: size.width, height: depth)
-        }
-    }
-
     private func textured(_ view: some View, width: Double, height: Double) -> UnlitMaterial {
         let renderer = ImageRenderer(content: view.frame(width: width, height: height))
         renderer.scale = 2
