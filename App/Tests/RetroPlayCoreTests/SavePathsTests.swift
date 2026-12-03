@@ -151,4 +151,29 @@ final class SavePathsTests: XCTestCase {
             XCTAssertTrue(fm.fileExists(atPath: moved.path), name)
         }
     }
+
+    /// A Documents/PPSSPP folder copied in after the memory stick exists still has its SAVEDATA slots moved in (invariant F6).
+    func testMigrationMovesPPSSPPSavedataWhenMemstickAlreadyExists() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("rp-psp-\(UUID().uuidString)", isDirectory: true)
+        defer { try? fm.removeItem(at: root) }
+        let paths = SavePaths(fileManager: fm, documentsURL: root)
+        try paths.ensureDirectories(fileManager: fm)
+        let kept = paths.pspSavedataDirectory.appendingPathComponent("ULUS10041DATA00", isDirectory: true)
+        try fm.createDirectory(at: kept, withIntermediateDirectories: true)
+        try Data("current".utf8).write(to: kept.appendingPathComponent("DATA.BIN"))
+        let legacy = root.appendingPathComponent("PPSSPP/PSP/SAVEDATA", isDirectory: true)
+        for name in ["ULUS10041DATA00", "UCUS98648PROFILE00"] {
+            let dir = legacy.appendingPathComponent(name, isDirectory: true)
+            try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+            try Data("legacy".utf8).write(to: dir.appendingPathComponent("DATA.BIN"))
+        }
+
+        try paths.migrateLegacyLayout(fileManager: fm)
+
+        let moved = paths.pspSavedataDirectory.appendingPathComponent("UCUS98648PROFILE00/DATA.BIN")
+        XCTAssertEqual(try Data(contentsOf: moved), Data("legacy".utf8))
+        // An existing slot is never overwritten or mixed with the legacy copy.
+        XCTAssertEqual(try Data(contentsOf: kept.appendingPathComponent("DATA.BIN")), Data("current".utf8))
+    }
 }

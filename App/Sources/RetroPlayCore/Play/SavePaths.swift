@@ -246,7 +246,15 @@ public struct SavePaths: Sendable {
         let legacyN64 = documentsURL.appendingPathComponent("N64Saves", isDirectory: true)
         try mergeDirectory(legacyN64, into: n64SavesDirectory, fileManager: fileManager)
 
+        // The merge is one level deep and the memory stick's PSP folder exists after the first
+        // launch, so slot folders move from SAVEDATA themselves (invariant F6).
         let legacyPSP = documentsURL.appendingPathComponent("PPSSPP", isDirectory: true)
+        try mergeDirectory(
+            legacyPSP.appendingPathComponent("PSP", isDirectory: true)
+                .appendingPathComponent("SAVEDATA", isDirectory: true),
+            into: pspSavedataDirectory,
+            fileManager: fileManager
+        )
         try mergeDirectory(legacyPSP, into: pspMemstickDirectory, fileManager: fileManager)
 
         // The memory stick used to be Saves/psp. Saves there sat in PSP/SAVEDATA (game side)
