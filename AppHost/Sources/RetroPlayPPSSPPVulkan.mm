@@ -104,11 +104,6 @@ public:
             std::lock_guard<std::mutex> lock(requestMutex_);
             extent_ = requested_;
         }
-#if DEBUG
-        // `-RetroPlayPSPSlowPresent YES`: hold up the render thread for the first frames after
-        // a rebuild, so the emulation thread runs ahead of it (for testing frame handover).
-        if ([NSUserDefaults.standardUserDefaults boolForKey:@"RetroPlayPSPSlowPresent"]) slowAcquires_ = 4;
-#endif
         return Create(vulkan);
     }
 
@@ -118,12 +113,6 @@ public:
     }
 
     VkResult AcquireNextImage(VulkanContext *, VkSemaphore, uint32_t *imageIndex) override {
-#if DEBUG
-        if (slowAcquires_ > 0) {
-            slowAcquires_--;
-            std::this_thread::sleep_for(std::chrono::milliseconds(60));
-        }
-#endif
         std::unique_lock<std::mutex> lock(mutex_);
         // Normally an image is free at once. If the screen holds on to every one (the app is
         // stalled), skip presenting this frame rather than block emulation.
@@ -315,9 +304,6 @@ private:
     // Atomic: the waiter reads it between fence waits without holding mutex_ (invariant B2).
     std::atomic<bool> stopWaiter_{false};
     std::thread waiter_;
-#if DEBUG
-    std::atomic<int> slowAcquires_{0};
-#endif
 };
 
 namespace RetroPlayVulkan {

@@ -45,25 +45,6 @@ final class GameControllerInput {
         GCController.shouldMonitorBackgroundEvents = false
         refreshControllers()
         refreshKeyboard()
-        #if DEBUG
-        // Simulator screenshots of the controller layouts: `-RetroPlaySmokeController YES`.
-        if UserDefaults.standard.bool(forKey: "RetroPlaySmokeController") {
-            controllerName = "Test Controller"
-        }
-        // Screenshots of a controller coming and going mid-game:
-        // `-RetroPlaySmokeControllerToggle <seconds>` connects and disconnects a pretend one.
-        let every = UserDefaults.standard.double(forKey: "RetroPlaySmokeControllerToggle")
-        if every > 0 {
-            Task { @MainActor [weak self] in
-                while let self, !self.observers.isEmpty {
-                    try? await Task.sleep(for: .seconds(every))
-                    self.controllerName = self.controllerName == nil ? "Test Controller" : nil
-                    self.gamepadState = .neutral
-                    self.publish()
-                }
-            }
-        }
-        #endif
     }
 
     func stop() {

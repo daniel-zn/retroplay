@@ -164,13 +164,6 @@ void applyRetroPlayHostConfig(BridgeState *bridge) {
     g_Config.bSkipBufferEffects = false;
     g_Config.iFrameSkip = 3;
     g_Config.bAutoFrameSkip = true;
-#if DEBUG
-    // Measuring: `-RetroPlayPSPNoFrameskip YES` turns it off for a before/after comparison.
-    if ([NSUserDefaults.standardUserDefaults boolForKey:@"RetroPlayPSPNoFrameskip"]) {
-        g_Config.iFrameSkip = 0;
-        g_Config.bAutoFrameSkip = false;
-    }
-#endif
     g_Config.SetSearchPath(GetSysDirectory(DIRECTORY_SYSTEM));
     CreateSysDirectories();
     MemoryStick_Init();
@@ -299,11 +292,8 @@ void saveShaderCache(BridgeState *bridge) {
 /// Host frames between shader cache saves while playing (about 30 s).
 constexpr int kShaderCacheSaveFrames = 1800;
 
-/// Hardware rendering unless the device can't (or, in Debug, `-RetroPlayPSPSoftwareGPU YES`).
+/// Hardware rendering unless the device can't.
 void startGraphics(BridgeState *bridge) {
-#if DEBUG
-    if ([NSUserDefaults.standardUserDefaults boolForKey:@"RetroPlayPSPSoftwareGPU"]) return;
-#endif
     const int scale = clampScale(bridge->requestedScale.load());
     auto sink = [bridge](void *surface) {
         if (bridge->frameCallback) bridge->frameCallback(bridge->frameCallbackContext, surface);
@@ -546,16 +536,6 @@ void rp_ppsspp_run_frame(void *bridgePtr) {
         // PPSSPP's deferred real-time wait; see hardwareFrame.
         g_frameTiming.PostSubmit();
     }
-#if DEBUG
-    // Speed log for measuring: vps is emulated vblanks per second (60 = full speed), fps the
-    // frames the game drew per second.
-    static int perfTicks = 0;
-    if (++perfTicks % 120 == 0) {
-        float vps = 0, fps = 0, actual = 0;
-        __DisplayGetFPS(&vps, &fps, &actual);
-        std::fprintf(stderr, "RP_PERF vps=%.1f fps=%.1f actual=%.1f\n", vps, fps, actual);
-    }
-#endif
     // Match libretro: after a full host frame, put the CPU back to running for the next tick.
     if (!resumeCPUIfNeeded()) {
         bridge->hadRuntimeError = true;

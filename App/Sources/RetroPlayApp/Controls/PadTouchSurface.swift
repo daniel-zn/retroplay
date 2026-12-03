@@ -212,50 +212,7 @@ final class PadTouchView: UIView {
             tracks.removeAll()
             emit()
         }
-        #if DEBUG
-        if window != nil { playSmokeStickDrags() }
-        #endif
     }
-
-    #if DEBUG
-    private static var playedSmokeDrags = false
-    private let smokeThumb = NSObject()
-
-    /// `-RetroPlaySmokeStickDrag YES`: after 25 s, drag a pretend thumb across the analog stick
-    /// through the same began / moved path a real touch takes: slowly from the centre to past
-    /// the rim and hold, then quickly. The PSP driver logs what reaches the core (`RP_ANALOG`).
-    private func playSmokeStickDrags() {
-        guard !Self.playedSmokeDrags, UserDefaults.standard.bool(forKey: "RetroPlaySmokeStickDrag") else { return }
-        Self.playedSmokeDrags = true
-        let key = ObjectIdentifier(smokeThumb)
-        Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .seconds(25))
-            guard let self, let region = self.regions.first(where: { $0.kind == .stick }) else {
-                NSLog("RP_DRAG no stick on screen")
-                return
-            }
-            let centre = CGPoint(x: region.frame.midX, y: region.frame.midY)
-            let reach = self.stickTravel(region) * 1.3
-            for (label, steps) in [("slow", 360), ("quick", 3)] {
-                NSLog("RP_DRAG %@ push down begins", label)
-                self.began(key, at: centre)
-                self.emit()
-                for step in 1...steps {
-                    try? await Task.sleep(for: .milliseconds(8))
-                    let y = centre.y + CGFloat(reach) * CGFloat(step) / CGFloat(steps)
-                    self.moved(key, to: CGPoint(x: centre.x, y: y))
-                    self.emit()
-                }
-                NSLog("RP_DRAG %@ holding past the rim", label)
-                try? await Task.sleep(for: .seconds(2))
-                self.tracks[key] = nil
-                self.emit()
-                NSLog("RP_DRAG %@ released", label)
-                try? await Task.sleep(for: .seconds(1))
-            }
-        }
-    }
-    #endif
 
     /// The input model was cleared (`releaseAll`) while fingers may still be down.
     /// Forget what was last sent so a held finger is sent again instead of being

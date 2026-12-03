@@ -43,8 +43,7 @@ into again only after two newer frames were shown and `IOSurfaceIsInUse` is fals
   render manager would switch from its default 3 at the first resolution change, inside
   `BeginFrame`, and the rest of that frame would record into another frame's slot: its fence and
   descriptor sets got out of step with the render thread, and MoltenVK crashed on a null
-  descriptor set in `vkQueueSubmit` (debug builds can force the timing with
-  `-RetroPlayPSPSlowPresent YES`, which holds up the render thread after a rebuild).
+  descriptor set in `vkQueueSubmit`.
 - **Host frame** (`hardwareFrame` in the bridge), as PPSSPP's EmuScreen does it: `BeginFrame`,
   savestate work, `BeginHostFrame`, `PSP_RunLoopWhileState`, copy the display framebuffer to the
   presented image, `EndFrame`, `g_frameTiming.PostSubmit()` (PPSSPP's real-time wait), `Present`.
@@ -77,8 +76,7 @@ into again only after two newer frames were shown and `IOSurfaceIsInUse` is fals
   (`gl_FragCoord.w` is 1/w), and keep their mip chain. 3D, array and CLUT8-indexed (depal)
   textures are unchanged. PPSSPP's `unittest ShaderGenerators` covers the new shaders.
 - **Fallback.** If MoltenVK can't start (or lacks `VK_EXT_metal_objects`), the game runs on the
-  software renderer as before. Debug builds can force it with `-RetroPlayPSPSoftwareGPU YES`
-  for comparisons.
+  software renderer as before.
 - **Why Vulkan, not OpenGL ES.** PPSSPP's official iOS build defaults to Vulkan on MoltenVK;
   Apple deprecated OpenGL ES (iOS 12) and implements it on Metal anyway; PPSSPP's GL backend
   needs its own render thread with an EAGL context and a CVOpenGLESTextureCache round trip to

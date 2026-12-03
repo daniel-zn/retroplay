@@ -72,38 +72,7 @@ final class ControllerNavigator {
             })
         }
         refreshConnection()
-        #if DEBUG
-        playSmokeMoves()
-        #endif
     }
-
-    #if DEBUG
-    /// Simulator screenshots (no controller there): `-RetroPlaySmokeNav "down,right,a"` plays
-    /// these moves, one every 0.4 s, after `-RetroPlaySmokeNavDelay` seconds (default 3).
-    private func playSmokeMoves() {
-        guard let list = UserDefaults.standard.string(forKey: "RetroPlaySmokeNav") else { return }
-        let names: [String: ControllerNavCommand] = [
-            "up": .up, "down": .down, "left": .left, "right": .right,
-            "a": .confirm, "b": .back, "l1": .previousPage, "r1": .nextPage,
-        ]
-        let moves = list.split(separator: ",").compactMap { names[$0.trimmingCharacters(in: .whitespaces)] }
-        let delay = UserDefaults.standard.object(forKey: "RetroPlaySmokeNavDelay") as? Double ?? 3
-        let wantsMenu = UserDefaults.standard.bool(forKey: "RetroPlaySmokeMenu")
-        Task { @MainActor in
-            try? await Task.sleep(for: .seconds(delay))
-            isConnected = true
-            // Games boot at their own pace: wait (up to a minute) for the screen the moves are for.
-            for _ in 0..<300 where wantsMenu ? context != .pauseMenu : context == nil {
-                try? await Task.sleep(for: .milliseconds(200))
-            }
-            try? await Task.sleep(for: .milliseconds(600))
-            for move in moves {
-                if let context { send(move, context) } else { NSLog("RP_NAV %@ dropped (no screen takes moves)", "\(move)") }
-                try? await Task.sleep(for: .milliseconds(400))
-            }
-        }
-    }
-    #endif
 
     /// A pad came or went (or the app started with one connected): poll only while there's one.
     private func refreshConnection() {

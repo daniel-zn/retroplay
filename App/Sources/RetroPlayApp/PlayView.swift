@@ -1242,12 +1242,7 @@ public struct PlayView: View {
             || UserDefaults.standard.object(forKey: "RetroPlaySmokeSystem") != nil
         else { return }
         NSLog("RP_SMOKE play first frame system=%@ rom=%@", system.rawValue, romURL.lastPathComponent)
-        // `-RetroPlaySmokeLandscape YES`: turn to landscape, for layout screenshots.
-        if UserDefaults.standard.bool(forKey: "RetroPlaySmokeLandscape") {
-            for case let scene as UIWindowScene in UIApplication.shared.connectedScenes {
-                scene.requestGeometryUpdate(.iOS(interfaceOrientations: .landscapeRight)) { _ in }
-            }
-        } else if UserDefaults.standard.bool(forKey: "RetroPlaySmokePortrait") {
+        if UserDefaults.standard.bool(forKey: "RetroPlaySmokePortrait") {
             for case let scene as UIWindowScene in UIApplication.shared.connectedScenes {
                 scene.requestGeometryUpdate(.iOS(interfaceOrientations: .portrait)) { _ in }
             }
@@ -1269,28 +1264,6 @@ public struct PlayView: View {
             }
             NSLog("RP_SMOKE %@ pulsed Start+A", system.rawValue)
         }
-        // `-RetroPlaySmokeHold YES`: hold D-pad up + right, A / ✕ and L for a minute after the
-        // presses, so screenshots show the pressed look of every kind of control.
-        if UserDefaults.standard.bool(forKey: "RetroPlaySmokeHold") {
-            let held: UInt32
-            switch system {
-            case .psp: held = PSPInput.up.rawValue | PSPInput.right.rawValue | PSPInput.cross.rawValue | PSPInput.l.rawValue
-            case .gba: held = GBAInput.up.bits | GBAInput.right.bits | GBAInput.a.bits | GBAInput.l.bits
-            default: held = presses.last ?? 0
-            }
-            Task { @MainActor in
-                try? await Task.sleep(for: .seconds(6))
-                input.pulse(held, duration: .seconds(60))
-            }
-        }
-        // `-RetroPlaySmokeFastForward YES`: hold fast-forward after the presses, for measuring.
-        if UserDefaults.standard.bool(forKey: "RetroPlaySmokeFastForward") {
-            Task { @MainActor in
-                try? await Task.sleep(for: .seconds(5))
-                NSLog("RP_SMOKE fast forward on")
-                setFastForward(true)
-            }
-        }
         // `-RetroPlaySmokeMenu YES`: open the pause menu after the presses, for screenshots.
         if UserDefaults.standard.bool(forKey: "RetroPlaySmokeMenu") {
             Task { @MainActor in
@@ -1298,69 +1271,7 @@ public struct PlayView: View {
                 menuOpen = true
             }
         }
-        // `-RetroPlaySmokeRotateEvery <seconds>`: turn between portrait and landscape over and
-        // over while the game runs, for stress-testing size changes.
-        if let index = args.firstIndex(of: "-RetroPlaySmokeRotateEvery"),
-           args.index(after: index) < args.endIndex,
-           let seconds = Double(args[args.index(after: index)]), seconds > 0 {
-            Task { @MainActor in
-                var landscape = !UserDefaults.standard.bool(forKey: "RetroPlaySmokeLandscape")
-                while true {
-                    try? await Task.sleep(for: .seconds(seconds))
-                    NSLog("RP_SMOKE rotate landscape=%d", landscape ? 1 : 0)
-                    for case let scene as UIWindowScene in UIApplication.shared.connectedScenes {
-                        scene.requestGeometryUpdate(.iOS(interfaceOrientations: landscape ? .landscapeRight : .portrait)) { _ in }
-                    }
-                    landscape.toggle()
-                }
-            }
-        }
-        // `-RetroPlaySmokeResolutionCycle <seconds>`: step the PSP resolution through every
-        // option (as the pause menu sets it), for stress-testing resolution changes.
-        if system == .psp,
-           let index = args.firstIndex(of: "-RetroPlaySmokeResolutionCycle"),
-           args.index(after: index) < args.endIndex,
-           let seconds = Double(args[args.index(after: index)]), seconds > 0 {
-            Task { @MainActor in
-                let all = PSPRenderResolution.allCases
-                var next = 0
-                while true {
-                    try? await Task.sleep(for: .seconds(seconds))
-                    NSLog("RP_SMOKE resolution %@", all[next].title)
-                    pspResolution = all[next].rawValue
-                    next = (next + 1) % all.count
-                }
-            }
-        }
-        // `-RetroPlaySmokeQuitAfter <seconds>`: leave the game, for checking the way back.
-        // With `-RetroPlaySmokeQuitSaving YES` it leaves like Quit Game does, writing the
-        // resume save (a save state round trip with the next launch's auto-resume).
-        if let index = args.firstIndex(of: "-RetroPlaySmokeQuitAfter"),
-           args.index(after: index) < args.endIndex,
-           let seconds = Double(args[args.index(after: index)]) {
-            Task { @MainActor in
-                try? await Task.sleep(for: .seconds(seconds))
-                let saving = UserDefaults.standard.bool(forKey: "RetroPlaySmokeQuitSaving")
-                NSLog("RP_SMOKE quit saving=%d", saving ? 1 : 0)
-                await leave(autoSave: saving)
-            }
-        }
-        // `-RetroPlaySmokeRestartAfter <seconds>`: run Restart from Scratch's reboot once,
-        // so the fresh-boot path can be checked without driving the menu.
-        if let index = args.firstIndex(of: "-RetroPlaySmokeRestartAfter"),
-           args.index(after: index) < args.endIndex,
-           let seconds = Double(args[args.index(after: index)]),
-           !Self.didSmokeRestart {
-            Self.didSmokeRestart = true
-            Task { @MainActor in
-                try? await Task.sleep(for: .seconds(seconds))
-                NSLog("RP_SMOKE restart from scratch")
-                await reboot(autoResume: false)
-            }
-        }
     }
-
-    @MainActor private static var didSmokeRestart = false
     #endif
 }
 
