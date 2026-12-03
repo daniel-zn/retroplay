@@ -71,7 +71,7 @@ for e in inv:
 if unresolved and '--check' in sys.argv:
     for u in unresolved: print('UNRESOLVED:', u)
     print('agent files:', ' '.join(sorted(agent_files))); sys.exit(1)
-entries.append(dict(name='PPSSPP data files (PPGe atlas, VFPU tables, compat.ini, langregion.ini, knownfuncs.ini)',
+entries.append(dict(name='PPSSPP data files (PPGe atlas, VFPU tables, compat.ini, langregion.ini)',
     usedBy='PSP core (PPSSPP)', license='GPL-2.0-or-later', copyright='Copyright (C) 2012- PPSSPP Project and contributors',
     source=repos['PPSSPP'][1]+'/assets', version='98e70c8ca3', licenseFile=add_text(os.path.join(PARENT,'ppsspp/LICENSE.TXT'),'PPSSPP-GPL-2.0-or-later')))
 shutil.copy('LICENSE', os.path.join(OUT,'GPL-3.0.txt'))

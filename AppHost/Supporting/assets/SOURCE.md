@@ -14,7 +14,7 @@ Also vendored from the same PPSSPP checkout (commit `98e70c8ca3`, matching the p
 
 - `vfpu/*.dat` — VFPU math lookup tables (`Core/MIPS/MIPSVFPUUtils.cpp`). Without them VFPU sin/cos/sqrt/etc. return wrong values and games can hang or render incorrectly.
 - `compat.ini` — per-game compatibility settings (`Core/Compatibility.cpp`).
-- `langregion.ini`, `knownfuncs.ini` — language/region defaults and known-function hashes.
+- `langregion.ini` — language/region defaults.
 
 None of these are game ROMs, saves or firmware dumps.
 

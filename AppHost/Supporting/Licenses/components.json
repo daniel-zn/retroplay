@@ -324,7 +324,7 @@
   "licenseFile": "PPSSPP-Core-Common-GPU-UI-GPL-2-0-or-later.txt"
  },
  {
-  "name": "PPSSPP data files (PPGe atlas, VFPU tables, compat.ini, langregion.ini, knownfuncs.ini)",
+  "name": "PPSSPP data files (PPGe atlas, VFPU tables, compat.ini, langregion.ini)",
   "usedBy": "PSP core (PPSSPP)",
   "license": "GPL-2.0-or-later",
   "copyright": "Copyright (C) 2012- PPSSPP Project and contributors",
