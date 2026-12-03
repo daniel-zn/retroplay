@@ -312,7 +312,8 @@ private:
     std::condition_variable cond_;
     std::deque<uint32_t> pending_;
     uint64_t shownSequence_ = 0;
-    bool stopWaiter_ = false;
+    // Atomic: the waiter reads it between fence waits without holding mutex_ (invariant B2).
+    std::atomic<bool> stopWaiter_{false};
     std::thread waiter_;
 #if DEBUG
     std::atomic<int> slowAcquires_{0};

@@ -432,7 +432,9 @@ bool LibretroHost_LoadState(LibretroHost* h, const char* path) {
     if (!h || !h->loaded || !path) return false;
     gHost = h;
     std::vector<uint8_t> buf;
-    // A state from another core or a truncated file: refuse rather than hand it over.
+    // A state larger than this core's serialize_size (another core's) is refused. A smaller one
+    // is handed over: serialize_size is an upper bound, and the core checks the length itself
+    // (assumed, invariant B9).
     const size_t expected = h->api.serialize_size();
     if (!retroplay::readFile(path, buf) || expected == 0 || buf.size() > expected) return false;
     return h->api.unserialize(buf.data(), buf.size());
