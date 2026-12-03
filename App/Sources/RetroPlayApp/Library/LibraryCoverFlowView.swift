@@ -20,6 +20,8 @@ struct LibraryCoverFlowView<Header: View>: View {
     /// Bumped when a cover changes (box art downloaded, the player's pictures), so the 3D scene
     /// draws the covers again.
     var artRevision = 0
+    /// Reads covers near the middle one ahead of time (the index shown, and how far either way).
+    var prefetchCovers: (_ index: Int, _ reach: Int) -> Void = { _, _ in }
     @ViewBuilder let header: () -> Header
 
     @Environment(\.colorScheme) private var colorScheme
@@ -87,6 +89,10 @@ struct LibraryCoverFlowView<Header: View>: View {
         #endif
         .onChange(of: ListKey(filter: filter, ids: games.map(\.id)), initial: true) { old, new in
             listChanged(from: listKey, to: new)
+        }
+        // The covers either side, a screen and a half's worth, ready before a swipe brings them.
+        .onChange(of: liveIndex, initial: true) { _, index in
+            prefetchCovers(index, 8)
         }
         .onChange(of: navigator.event) { _, event in
             guard controllerNavigation, let event, event.context == .library else { return }

@@ -15,6 +15,8 @@ struct LibraryGridView<Header: View>: View {
     var missingGameIDs: Set<UUID> = []
     /// Takes controller moves (the main library, not search results).
     var controllerNavigation = false
+    /// Reads covers near a tile ahead of time (the index shown, and how far either way).
+    var prefetchCovers: (_ index: Int, _ reach: Int) -> Void = { _, _ in }
     @ViewBuilder let header: () -> Header
 
     @Environment(\.colorScheme) private var colorScheme
@@ -65,6 +67,8 @@ struct LibraryGridView<Header: View>: View {
                             }
                         }
                         .buttonStyle(RetroPlayPressStyle())
+                        // Four rows either way: ready before they scroll in.
+                        .onAppear { prefetchCovers(index, columnCount * 4) }
                         .accessibilityLabel(
                             missingGameIDs.contains(game.id)
                                 ? "\(game.displayName), \(game.systemID.displayName), file missing"

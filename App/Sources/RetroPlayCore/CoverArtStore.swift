@@ -3,6 +3,14 @@ import CoreGraphics
 import Foundation
 import ImageIO
 
+/// A cover decoded off the main thread (`CoverArtStore.decodedCover`). The image is never
+/// changed after it is made, so it can be handed to the main thread.
+public struct DecodedCover: @unchecked Sendable {
+    public let image: CGImage
+    /// Downloaded box art or the player's own picture (drawn edge to edge).
+    public let isBoxArt: Bool
+}
+
 /// Cover art for library games, kept in Application Support/Covers so Files does not show it:
 /// art read from the game file itself, or box art downloaded by `BoxArtDownloader`.
 /// Not marked Sendable: holds FileManager and is used from the main-actor UI / LibraryStore.
@@ -62,6 +70,32 @@ public struct CoverArtStore {
               fileManager.fileExists(atPath: url.path)
         else { return nil }
         return url
+    }
+
+    /// The game's cover read and decoded, ready to draw (nothing left to decode when it is
+    /// first drawn), with whether it is a whole box cover. For reading covers ahead of time off
+    /// the main thread; nil when the game shows no cover.
+    public func decodedCover(forGameID id: UUID) -> DecodedCover? {
+        guard let url = displayableCoverURL(forGameID: id),
+              let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let image = CGImageSourceCreateImageAtIndex(
+                  source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
+        else { return nil }
+        let origin = origin(forGameID: id)
+        return DecodedCover(image: image, isBoxArt: origin == .boxArt || origin == .custom)
+    }
+
+    /// For reading covers ahead: the indices within `reach` of `index`, nearest first, the
+    /// following one before the one before at each distance.
+    public static func prefetchOrder(around index: Int, count: Int, reach: Int) -> [Int] {
+        guard count > 0 else { return [] }
+        let index = min(max(index, 0), count - 1)
+        var order = [index]
+        for step in 1...max(reach, 1) {
+            if index + step < count { order.append(index + step) }
+            if index - step >= 0 { order.append(index - step) }
+        }
+        return order
     }
 
     public func origin(forGameID id: UUID) -> Origin? {

@@ -394,7 +394,8 @@ public struct RetroPlayRootView: View {
                             lastPlayed: lastPlayed,
                             missingGameIDs: store.missingGameIDs,
                             controllerNavigation: true,
-                            artRevision: coverCache.revision
+                            artRevision: coverCache.revision,
+                            prefetchCovers: { coverCache.prefetch(around: $0, in: games, reach: $1) }
                         ) {
                             if games.isEmpty {
                                 EmptyFilterView(
@@ -414,7 +415,8 @@ public struct RetroPlayRootView: View {
                             onRequestDelete: { requestDelete($0) },
                             lastPlayed: lastPlayed,
                             missingGameIDs: store.missingGameIDs,
-                            controllerNavigation: true
+                            controllerNavigation: true,
+                            prefetchCovers: { coverCache.prefetch(around: $0, in: games, reach: $1) }
                         ) {
                             if games.isEmpty {
                                 EmptyFilterView(

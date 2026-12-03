@@ -16,12 +16,14 @@ enum LibraryWorkProbe {
     static var stage = 0
     /// Covers read from disk (and decoded) by the cover cache.
     static var coverReads = 0
+    /// Covers read ahead of time off the main thread (`CoverArtImageCache.prefetch`).
+    static var coverPrefetches = 0
     /// Times Cover Flow's page was laid out again (for a new size).
     static var pagePasses = 0
 
     static var summary: String {
         "frames=\(FramePacer.shared.frames) late=\(FramePacer.shared.late) library=\(library) "
-            + "coverFlow=\(coverFlow) carousel=\(carousel) stage=\(stage) coverReads=\(coverReads) "
+            + "coverFlow=\(coverFlow) carousel=\(carousel) stage=\(stage) coverReads=\(coverReads) coverPrefetches=\(coverPrefetches) "
             + "gapSearches=\(CoverFlow.Metrics.gapSearches) pagePasses=\(pagePasses)"
     }
 
