@@ -1191,10 +1191,12 @@ public struct PlayView: View {
         Task { await watchFirstFrame(instance) }
     }
 
+    /// The save is loaded as soon as the core has drawn: looked at about once a frame (a frame
+    /// count read under a lock), not every 50 ms, which held each resume up by 25 ms on average.
     private func waitForFirstFrame(_ instance: any EmulatorCore, timeout: Duration) async {
         let started = ContinuousClock.now
         while instance.video.frameCount == 0, ContinuousClock.now - started < timeout, !didLeave {
-            try? await Task.sleep(for: .milliseconds(50))
+            try? await Task.sleep(for: .milliseconds(8))
         }
     }
 
