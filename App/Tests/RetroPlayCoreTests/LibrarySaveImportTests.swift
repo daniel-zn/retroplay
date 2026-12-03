@@ -242,6 +242,19 @@ final class LibrarySaveImportTests: XCTestCase {
         XCTAssertFalse(batch.skipped.contains { $0.name.hasSuffix("DATA.BIN") })
     }
 
+    /// An imported SAVEDATA folder goes to the game whose ID is the longest match, not to a shorter ID it starts with (invariant D3).
+    func testPSPFolderGoesToLongestMatchingID() throws {
+        let short = game("Short.iso", .psp, pspID: "ULUS10041")
+        let long = game("Long.iso", .psp, pspID: "ULUS1004101")
+        try pspSave("PSP/SAVEDATA/ULUS1004101")
+        try pspSave("PSP/SAVEDATA/ULUS10041DATA00")
+
+        let batch = plan(games: [short, long])
+
+        let owners = Dictionary(uniqueKeysWithValues: batch.items.map { ($0.plan.destinationURL.lastPathComponent, $0.game.id) })
+        XCTAssertEqual(owners, ["ULUS1004101": long.id, "ULUS10041DATA00": short.id])
+    }
+
     func testPickedSlotFolderAndFileDirectly() throws {
         let gow = game("God of War.iso", .psp, pspID: "UCUS98737")
         let zelda = game("Zelda.gba", .gba)

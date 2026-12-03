@@ -194,11 +194,13 @@ public enum GameArtifactCleanup: Sendable {
             includingPropertiesForKeys: [.isDirectoryKey],
             options: [.skipsHiddenFiles]
         )
+        // A folder another row's longer ID owns (ULUS1004101 vs ULUS10041) stays (invariant D3).
+        let ids = [productID] + others.compactMap { $0.systemID == .psp ? $0.pspProductID : nil }
         var failures: [String] = []
         for child in children {
             let isDir = (try? child.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
             guard isDir,
-                  SaveGameImporter.pspSaveFolder(child.lastPathComponent, belongsTo: productID)
+                  SaveGameImporter.pspSaveFolderOwner(child.lastPathComponent, among: ids) == productID
             else { continue }
             do {
                 try fileManager.removeItem(at: child)

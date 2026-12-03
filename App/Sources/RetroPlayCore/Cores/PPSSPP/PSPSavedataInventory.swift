@@ -74,10 +74,8 @@ public struct PSPSavedataInventory: Sendable, Equatable {
             guard isDir else { continue }
             let folderName = child.lastPathComponent.uppercased()
             guard SaveGameImporter.isValidPSPSaveFolderName(folderName) else { continue }
-            let owners = ownedIDs.filter { SaveGameImporter.pspSaveFolder(folderName, belongsTo: $0) }
-            idsWithSavedata.formUnion(owners)
-            let owner = owners.sorted().first
-            if owner == nil { unowned.append(folderName) }
+            let owner = SaveGameImporter.pspSaveFolderOwner(folderName, among: ownedIDs)
+            if let owner { idsWithSavedata.insert(owner) } else { unowned.append(folderName) }
             slots.append(PSPSavedataSlot(
                 productID: owner ?? Self.leadingProductID(of: folderName),
                 directoryURL: child,

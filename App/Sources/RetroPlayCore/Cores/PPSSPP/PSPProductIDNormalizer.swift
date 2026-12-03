@@ -5,7 +5,9 @@ import Foundation
 public enum PSPProductIDNormalizer: Sendable {
     public static func normalize(_ raw: String) -> String? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
+        // ASCII only: upper-casing maps "ß" to "SS" and "ﬁ" to "FI", which would turn a non-ID
+        // into a valid-looking one.
+        guard !trimmed.isEmpty, trimmed.allSatisfy(\.isASCII) else { return nil }
         let compact = trimmed.uppercased().replacingOccurrences(of: "-", with: "")
         guard SaveGameImporter.isValidPSPGameID(compact) else { return nil }
         return compact

@@ -835,7 +835,9 @@ public struct LibrarySaveImporter: Sendable {
     ) -> Result<SaveImportItem, SkippedSave> {
         // Every copy of a game shares the memory stick folder: the first owner names the row,
         // and all of them boot fresh.
-        let owners = games.filter { SaveGameImporter.pspSaveFolder(name, belongsTo: $0.pspProductID!) }
+        // The longest matching ID owns the folder (invariant D3).
+        let ownerID = SaveGameImporter.pspSaveFolderOwner(name, among: games.compactMap(\.pspProductID))
+        let owners = games.filter { ownerID != nil && $0.pspProductID == ownerID }
         guard let game = owners.first else {
             // Kept for when the game is added: installed under its own name, as PPSSPP looks
             // it up, with the same checks and the same replace / keep choice.

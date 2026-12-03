@@ -336,6 +336,47 @@ final class PSPProductIDTests: XCTestCase {
         XCTAssertEqual(inventory.gamesMissingSavedata, [other.id])
     }
 
+    /// A normalized product ID is only ever ASCII [A-Z0-9]: other scripts' digits, "ß" and a trailing newline are rejected (invariant D1).
+    func testNormalizerAcceptsOnlyASCIIIDs() {
+        XCTAssertEqual(PSPProductIDNormalizer.normalize(" ulus-10041\n"), "ULUS10041")
+        XCTAssertNil(PSPProductIDNormalizer.normalize("UCUß10041"))
+        XCTAssertNil(PSPProductIDNormalizer.normalize("ULUS10041\u{0660}\u{0661}"))
+        XCTAssertFalse(SaveGameImporter.isValidPSPGameID("ULUS10041\n"))
+        XCTAssertFalse(SaveGameImporter.isValidPSPSaveFolderName("ULUS10041DATA00\n"))
+        for raw in ["ULUS10041", "npuh10001", "UCUS-98648"] {
+            let once = PSPProductIDNormalizer.normalize(raw)
+            XCTAssertNotNil(once)
+            XCTAssertEqual(once.flatMap(PSPProductIDNormalizer.normalize), once)
+        }
+    }
+
+    /// A SAVEDATA folder belongs to the longest library ID it matches, so deleting ULUS10041 keeps ULUS1004101's folder (invariant D3).
+    func testSaveFolderBelongsToLongestMatchingID() throws {
+        XCTAssertEqual(SaveGameImporter.pspSaveFolderOwner("ULUS1004101", among: ["ULUS10041", "ULUS1004101"]), "ULUS1004101")
+        XCTAssertEqual(SaveGameImporter.pspSaveFolderOwner("ULUS10041DATA00", among: ["ULUS10041", "ULUS1004101"]), "ULUS10041")
+
+        let fm = FileManager.default
+        let root = tempRoot()
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+        let paths = SavePaths(fileManager: fm, documentsURL: root)
+        try paths.ensureDirectories(fileManager: fm)
+        for name in ["ULUS10041DATA00", "ULUS1004101"] {
+            try fm.createDirectory(at: paths.pspSavedataDirectory.appendingPathComponent(name), withIntermediateDirectories: true)
+        }
+        let short = LibraryGame(displayName: "A", systemID: .psp, relativePath: "A.iso", pspProductID: "ULUS10041")
+        let long = LibraryGame(displayName: "B", systemID: .psp, relativePath: "B.iso", pspProductID: "ULUS1004101")
+
+        let inventory = try PSPSavedataInventory.scan(games: [short, long], paths: paths, fileManager: fm)
+        XCTAssertEqual(inventory.slots.map(\.folderName), ["ULUS1004101", "ULUS10041DATA00"])
+        XCTAssertEqual(inventory.slots.map(\.productID), ["ULUS1004101", "ULUS10041"])
+        XCTAssertEqual(inventory.gamesMissingSavedata, [])
+
+        try GameArtifactCleanup.removeArtifacts(for: short, paths: paths, otherGames: [long], fileManager: fm)
+        XCTAssertFalse(fm.fileExists(atPath: paths.pspSavedataDirectory.appendingPathComponent("ULUS10041DATA00").path))
+        XCTAssertTrue(fm.fileExists(atPath: paths.pspSavedataDirectory.appendingPathComponent("ULUS1004101").path))
+    }
+
     // MARK: - Fixtures
 
     /// A save slot as a PSP writes it: PARAM.SFO (listing DATA.BIN), DATA.BIN and ICON0.PNG.

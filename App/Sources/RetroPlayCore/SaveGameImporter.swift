@@ -87,13 +87,15 @@ public struct SaveGameImporter: Sendable {
     public static let pspFolderMaxBytes = 128 << 20
 
     private static let pspProductIDPattern = try! NSRegularExpression(
-        pattern: #"^(UC|UL|NP|EP|EB|HB|NPUH|NPEG|NPHH)[A-Z0-9]{4,8}(\d{2})?$"#,
+        // ASCII digits and `\z` (not `\d` and `$`, which also take other scripts' digits and a
+        // trailing newline): an ID is only ever [A-Z0-9] (invariant D1).
+        pattern: #"^(UC|UL|NP|EP|EB|HB|NPUH|NPEG|NPHH)[A-Z0-9]{4,8}([0-9]{2})?\z"#,
         options: []
     )
 
     /// Retail product IDs: four letters + five digits (ULUS10041).
     private static let standardPSPProductIDPattern = try! NSRegularExpression(
-        pattern: #"^[A-Z]{4}[0-9]{5}$"#,
+        pattern: #"^[A-Z]{4}[0-9]{5}\z"#,
         options: []
     )
 
@@ -102,7 +104,7 @@ public struct SaveGameImporter: Sendable {
     private static let pspSaveFolderPattern = try! NSRegularExpression(
         // Save names games really use: ULUS10560System, UCUS98632-GAMEDAT, UCUS98731_GameData0
         // (checked upper-cased).
-        pattern: #"^[A-Z]{4}[0-9]{5}[A-Z0-9_\-]{1,23}$"#,
+        pattern: #"^[A-Z]{4}[0-9]{5}[A-Z0-9_\-]{1,23}\z"#,
         options: []
     )
 
@@ -492,6 +494,13 @@ public struct SaveGameImporter: Sendable {
         if folder == id { return true }
         guard matches(standardPSPProductIDPattern, id), folder.hasPrefix(id) else { return false }
         return matches(pspSaveFolderPattern, folder)
+    }
+
+    /// The one product ID among `productIDs` that owns a SAVEDATA folder: the longest it belongs
+    /// to, so folder `ULUS1004101` is game ULUS1004101's, not ULUS10041's (invariant D3).
+    public static func pspSaveFolderOwner(_ folderName: String, among productIDs: some Sequence<String>) -> String? {
+        productIDs.filter { pspSaveFolder(folderName, belongsTo: $0) }
+            .max { $0.count < $1.count || ($0.count == $1.count && $0 > $1) }
     }
 
     private static func matches(_ pattern: NSRegularExpression, _ name: String) -> Bool {
