@@ -3,8 +3,6 @@ import Foundation
 import IOSurface
 import RetroPlayCore
 
-#if RETROPLAY_HAS_PPSSPP
-
 /// PPSSPP (IR interpreter; Vulkan on MoltenVK, or the software renderer if the device can't).
 /// Called only on the emulation thread, except for GPU frames, which arrive on PPSSPP's
 /// present thread and go straight to the frame store.
@@ -190,5 +188,3 @@ private final class PSPFrameSink: @unchecked Sendable {
         store?.publish(surface: surface)
     }
 }
-
-#endif

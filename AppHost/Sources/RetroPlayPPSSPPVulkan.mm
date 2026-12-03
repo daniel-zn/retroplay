@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #import "RetroPlayPPSSPPVulkan.h"
 
-#if RETROPLAY_HAS_PPSSPP
-
 #import <Foundation/Foundation.h>
 #import <IOSurface/IOSurfaceRef.h>
 
@@ -417,5 +415,3 @@ void GraphicsContext::ShutdownAPI() {
 }
 
 }  // namespace RetroPlayVulkan
-
-#endif

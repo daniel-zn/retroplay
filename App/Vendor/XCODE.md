@@ -9,16 +9,16 @@ and isn't committed.
 
 Build the cores first (`App/Vendor/*.md`); `project.yml` expects them in `App/Vendor/Output/`:
 
-| Framework | Compile condition | Driver |
-|---|---|---|
-| `mGBA.xcframework` | `RETROPLAY_HAS_MGBA` | `MGBANativeDriver` |
-| `melonDS.xcframework` | `RETROPLAY_HAS_MELONDS` | `MelonDSNativeDriver` |
-| `mupen64plus.xcframework` (embedded framework) | `RETROPLAY_HAS_N64` | `N64NativeDriver` |
-| `PPSSPP.xcframework` | `RETROPLAY_HAS_PPSSPP` | `PPSSPPNativeDriver` |
+| Framework | Driver |
+|---|---|
+| `mGBA.xcframework` | `MGBANativeDriver` |
+| `melonDS.xcframework` | `MelonDSNativeDriver` |
+| `mupen64plus.xcframework` (embedded framework) | `N64NativeDriver` |
+| `PPSSPP.xcframework` | `PPSSPPNativeDriver` |
 
 The app target links the local `App/` Swift package (`RetroPlayCore`, `RetroPlayApp`) and uses the
-bridging header `AppHost/Supporting/RetroPlay-Bridging-Header.h`. Each `*NativeBootstrap` registers
-its driver at launch; without the compile condition it's a no-op.
+bridging header `AppHost/Supporting/RetroPlay-Bridging-Header.h`. `RetroPlayMacApp.init` registers
+every driver at launch.
 
 Tests: `xcodebuild test -project RetroPlay.xcodeproj -scheme RetroPlay -destination "platform=iOS Simulator,id=$MERCURIUS_SIM"`
 inside a `sim-retroplay` turn (MERCURIUS_SIM is the UDID of the Simulator the turn is leased; mercurius-agent

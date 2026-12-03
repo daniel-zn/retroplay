@@ -96,7 +96,7 @@ writes `Output/MoltenVK.xcframework`.
 ## Integration
 
 - C++ bridge: `AppHost/Sources/RetroPlayPPSSPPBridge.{h,mm}`; Swift driver
-  `AppHost/Sources/PPSSPPNativeDriver.swift` (`RETROPLAY_HAS_PPSSPP`).
+  `AppHost/Sources/PPSSPPNativeDriver.swift`.
 - Header search paths expect the PPSSPP checkout at `External/ppsspp` (a folder or a link to one).
 - PPSSPP's runtime data (PPGe atlas, VFPU tables, `compat.ini`, …) is bundled from
   `AppHost/Supporting/assets/` (see `SOURCE.md` there).

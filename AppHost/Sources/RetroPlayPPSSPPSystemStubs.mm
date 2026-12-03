@@ -2,8 +2,6 @@
 // Host System_* / iOS glue stubs so libPPSSPP.a can link inside RetroPlay.
 // Modeled on upstream headless stubs + minimal iOS symbols.
 
-#if RETROPLAY_HAS_PPSSPP
-
 #include <string>
 #include <string_view>
 #include <vector>
@@ -67,5 +65,3 @@ void NativeResized() {}
 void bindDefaultFBO() {}
 void *sharedViewController = nullptr;  // typed as id in upstream; unused in headless path
 void copyDeepLinkForPath(std::string_view) {}
-
-#endif  // RETROPLAY_HAS_PPSSPP

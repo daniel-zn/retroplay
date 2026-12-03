@@ -3,8 +3,6 @@
 // Internal to the PPSSPP bridge (C++ only).
 #pragma once
 
-#if RETROPLAY_HAS_PPSSPP
-
 #include <functional>
 #include <string>
 
@@ -52,5 +50,3 @@ private:
 };
 
 }  // namespace RetroPlayVulkan
-
-#endif

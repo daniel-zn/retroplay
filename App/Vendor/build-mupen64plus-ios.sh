@@ -46,4 +46,3 @@ MUPEN_DEVICE_LIB="$MUPEN_DEVICE_LIB" MUPEN_SIM_LIB="$MUPEN_SIM_LIB" MUPEN_HEADER
   "$(dirname "$0")/package-mupen64plus-framework.sh"
 
 echo "Wrote $OUT/mupen64plus.xcframework"
-echo "Next: enable RETROPLAY_HAS_N64 in project.yml / XCODE.md and implement N64NativeDriver."

@@ -2,8 +2,6 @@
 import Foundation
 import RetroPlayCore
 
-#if RETROPLAY_HAS_LIBRETRO
-
 /// A libretro core (NES, SNES, Genesis, Atari 7800, PS1) through `LibretroHost`, which
 /// loads the core's framework at runtime. Called only on the emulation thread.
 public final class LibretroNativeDriver: NativeEmulatorDriver {
@@ -138,5 +136,3 @@ public final class LibretroNativeDriver: NativeEmulatorDriver {
 
     deinit { tearDown() }
 }
-
-#endif

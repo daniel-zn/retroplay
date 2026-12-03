@@ -47,7 +47,6 @@ targets:
         INFOPLIST_FILE: AppHost/Supporting/Info.plist
         GENERATE_INFOPLIST_FILE: false
         SWIFT_OBJC_BRIDGING_HEADER: AppHost/Supporting/RetroPlay-Bridging-Header.h
-        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) RETROPLAY_HAS_MGBA RETROPLAY_HAS_PPSSPP RETROPLAY_HAS_N64 RETROPLAY_HAS_MELONDS RETROPLAY_HAS_LIBRETRO"
         CLANG_CXX_LANGUAGE_STANDARD: "c++20"
         CLANG_ENABLE_MODULES: "YES"
         ENABLE_PREVIEWS: false
@@ -60,13 +59,11 @@ targets:
         HEADER_SEARCH_PATHS: "$(inherited) $(SRCROOT)/AppHost/Sources $(SRCROOT)/App/Vendor/Output/melonDS-headers $(SRCROOT)/App/Vendor/Output/mupen-headers $(SRCROOT)/External/ppsspp $(SRCROOT)/External/ppsspp/Common $(SRCROOT)/External/ppsspp/Core $(SRCROOT)/External/ppsspp/GPU $(SRCROOT)/External/ppsspp/ext/libzip $(SRCROOT)/External/ppsspp/ext $(SRCROOT)/External/melonDS/src"
         USER_HEADER_SEARCH_PATHS: "$(inherited) $(SRCROOT)/External/ppsspp"
         # Expose mCoreFind / mCoreLoadFile / save helpers from mgba/core/core.h
-        GCC_PREPROCESSOR_DEFINITIONS: "$(inherited) ENABLE_VFS=1 ENABLE_DIRECTORIES=1 RETROPLAY_HAS_PPSSPP=1 RETROPLAY_HAS_MGBA=1 RETROPLAY_HAS_N64=1 RETROPLAY_HAS_MELONDS=1"
+        GCC_PREPROCESSOR_DEFINITIONS: "$(inherited) ENABLE_VFS=1 ENABLE_DIRECTORIES=1"
         OTHER_LDFLAGS: "$(inherited) -lc++ -ObjC -lz"
       configs:
         Debug:
-          SWIFT_ACTIVE_COMPILATION_CONDITIONS: "DEBUG RETROPLAY_HAS_MGBA RETROPLAY_HAS_PPSSPP RETROPLAY_HAS_N64 RETROPLAY_HAS_MELONDS RETROPLAY_HAS_LIBRETRO"
-        Release:
-          SWIFT_ACTIVE_COMPILATION_CONDITIONS: "RETROPLAY_HAS_MGBA RETROPLAY_HAS_PPSSPP RETROPLAY_HAS_N64 RETROPLAY_HAS_MELONDS RETROPLAY_HAS_LIBRETRO"
+          SWIFT_ACTIVE_COMPILATION_CONDITIONS: DEBUG
     dependencies:
       - package: RetroPlayPackage
         product: RetroPlayCore

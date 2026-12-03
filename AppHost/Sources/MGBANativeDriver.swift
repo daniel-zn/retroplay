@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import Foundation
-import RetroPlayCore
-
-#if RETROPLAY_HAS_MGBA
 import Darwin
+import RetroPlayCore
 
 /// Lives in the app target so the Objective-C bridging header can see mGBA C APIs.
 /// Called only on the emulation thread.
@@ -151,5 +149,3 @@ public final class MGBANativeDriver: NativeEmulatorDriver {
 
     deinit { tearDown() }
 }
-
-#endif

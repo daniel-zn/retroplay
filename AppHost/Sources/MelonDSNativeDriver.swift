@@ -2,8 +2,6 @@
 import Foundation
 import RetroPlayCore
 
-#if RETROPLAY_HAS_MELONDS
-
 /// melonDS interpreter (no JIT). Called only on the emulation thread.
 public final class MelonDSNativeDriver: NativeEmulatorDriver {
     private var handle: OpaquePointer?
@@ -100,5 +98,3 @@ public final class MelonDSNativeDriver: NativeEmulatorDriver {
 
     deinit { tearDown() }
 }
-
-#endif

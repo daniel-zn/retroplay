@@ -9,8 +9,6 @@
 #include <string>
 #include <string_view>
 
-#if RETROPLAY_HAS_PPSSPP
-
 #include "Common/File/Path.h"
 #include "Common/System/NativeApp.h"
 #include "Common/System/System.h"
@@ -794,37 +792,3 @@ void rp_ppsspp_resume(void *bridgePtr) {
         resumeCPUIfNeeded();
     }
 }
-
-#else
-
-void *rp_ppsspp_create(const char *, const char *) { return nullptr; }
-void rp_ppsspp_destroy(void *) {}
-bool rp_ppsspp_load(void *, const char *, char *errorOut, size_t errorOutLen) {
-    if (errorOut && errorOutLen) {
-        std::snprintf(errorOut, errorOutLen, "RETROPLAY_HAS_PPSSPP not set");
-    }
-    return false;
-}
-void rp_ppsspp_set_buttons(void *, uint32_t) {}
-void rp_ppsspp_set_analog(void *, float, float) {}
-int rp_ppsspp_read_audio(void *, int16_t *, int) { return 0; }
-void rp_ppsspp_run_frame(void *) {}
-bool rp_ppsspp_had_runtime_error(void *) { return false; }
-void rp_ppsspp_set_fast_forward(void *, bool) {}
-bool rp_ppsspp_copy_rgba(void *, uint8_t **, int *, int *, int *) { return false; }
-void rp_ppsspp_set_frame_callback(void *, rp_ppsspp_frame_callback, void *) {}
-void rp_ppsspp_set_render_scale(void *, int) {}
-bool rp_ppsspp_uses_gpu(void *) { return false; }
-bool rp_ppsspp_save_state(void *, const char *, char *errorOut, size_t errorOutLen) {
-    if (errorOut && errorOutLen) std::snprintf(errorOut, errorOutLen, "RETROPLAY_HAS_PPSSPP not set");
-    return false;
-}
-bool rp_ppsspp_load_state(void *, const char *, char *errorOut, size_t errorOutLen) {
-    if (errorOut && errorOutLen) std::snprintf(errorOut, errorOutLen, "RETROPLAY_HAS_PPSSPP not set");
-    return false;
-}
-void rp_ppsspp_save_caches(void *) {}
-void rp_ppsspp_pause(void *) {}
-void rp_ppsspp_resume(void *) {}
-
-#endif

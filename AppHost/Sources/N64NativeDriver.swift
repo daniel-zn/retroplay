@@ -2,8 +2,6 @@
 import Foundation
 import RetroPlayCore
 
-#if RETROPLAY_HAS_N64
-
 /// mupen64plus-next via the in-process libretro host. Called only on the emulation
 /// thread, which also owns the GLES context (no more hopping to the main thread).
 public final class N64NativeDriver: NativeEmulatorDriver {
@@ -105,5 +103,3 @@ public final class N64NativeDriver: NativeEmulatorDriver {
 
     deinit { tearDown() }
 }
-
-#endif

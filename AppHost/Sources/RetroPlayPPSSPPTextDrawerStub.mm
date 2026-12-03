@@ -1,6 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-#if RETROPLAY_HAS_PPSSPP
-
 #include <map>
 #include <memory>
 #include <string>
@@ -36,5 +34,3 @@ void TextDrawerCocoa::MeasureStringInternal(std::string_view, float *w, float *h
 void TextDrawerCocoa::ClearFonts() {
     fontMap_.clear();
 }
-
-#endif

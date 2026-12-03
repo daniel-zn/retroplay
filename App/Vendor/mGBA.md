@@ -17,7 +17,7 @@ The script configures mGBA with CMake for device and Simulator (`LIBMGBA_ONLY`, 
 
 ## Integration
 
-- Swift driver: `AppHost/Sources/MGBANativeDriver.swift` (`RETROPLAY_HAS_MGBA`).
+- Swift driver: `AppHost/Sources/MGBANativeDriver.swift`.
 - Save states use `mCoreSaveStateNamed` / `mCoreLoadStateNamed`; the battery save is written
   through mGBA's save file under `Documents/Saves/`.
 - mGBA's config is initialised with a default volume (`0x100`); without it the core mixes silence.

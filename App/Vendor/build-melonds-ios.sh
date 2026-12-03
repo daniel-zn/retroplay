@@ -48,4 +48,3 @@ xcodebuild -create-xcframework \
   -output "$OUT/melonDS.xcframework"
 
 echo "Wrote $OUT/melonDS.xcframework"
-echo "Next: enable RETROPLAY_HAS_MELONDS in project.yml / XCODE.md and implement MelonDSNativeDriver."
