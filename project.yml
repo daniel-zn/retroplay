@@ -140,6 +140,8 @@ targets:
     platform: iOS
     sources:
       - path: App/Tests/RetroPlayHostTests
+      # The property-test helper the core tests use (forAll, the seeded generator).
+      - path: App/Tests/RetroPlayCoreTests/PropertyTesting.swift
     dependencies:
       - target: RetroPlay
     settings:
