@@ -16,6 +16,15 @@ final class PSPProductIDTests: XCTestCase {
         XCTAssertEqual(PSPParamSFO.discID(from: sfo), "ULUS12345")
     }
 
+    /// PARAM.SFO bytes handed over as a slice of a larger Data (non-zero startIndex) parse the same and never trap (invariant D9).
+    func testParamSFOParsesSlicedData() {
+        let sfo = Self.makeParamSFO(discID: "ULUS-12345")
+        let padded = Data(repeating: 0xEE, count: 37) + sfo + Data(repeating: 0xEE, count: 5)
+        let slice = padded[37..<(37 + sfo.count)]
+        XCTAssertNotEqual(slice.startIndex, 0)
+        XCTAssertEqual(PSPParamSFO.discID(from: slice), "ULUS12345")
+    }
+
     func testProductIDNormalizerUppercasesAndStripsHyphen() {
         XCTAssertEqual(PSPProductIDNormalizer.normalize("ulus-12345"), "ULUS12345")
         XCTAssertEqual(PSPProductIDNormalizer.normalize("  ULUS12345  "), "ULUS12345")

@@ -205,9 +205,9 @@ public enum CoverArtExtractor: Sendable {
 private extension Data {
     func u32LE(at offset: Int) -> UInt32 {
         guard offset + 4 <= count else { return 0 }
-        return UInt32(self[offset])
-            | (UInt32(self[offset + 1]) << 8)
-            | (UInt32(self[offset + 2]) << 16)
-            | (UInt32(self[offset + 3]) << 24)
+        return UInt32(self[startIndex + offset])
+            | (UInt32(self[startIndex + offset + 1]) << 8)
+            | (UInt32(self[startIndex + offset + 2]) << 16)
+            | (UInt32(self[startIndex + offset + 3]) << 24)
     }
 }

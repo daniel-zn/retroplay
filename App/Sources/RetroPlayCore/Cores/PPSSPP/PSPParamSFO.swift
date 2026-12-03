@@ -19,6 +19,8 @@ public enum PSPParamSFO: Sendable {
 
     /// The bytes stored under `key` (its used length), nil if absent or malformed.
     static func value(forKey wanted: String, in sfoData: Data) -> Data? {
+        // Offsets below count from 0; a slice of a larger Data starts elsewhere (invariant D9).
+        let sfoData = sfoData.startIndex == 0 ? sfoData : sfoData.subdata(in: sfoData.startIndex..<sfoData.endIndex)
         guard sfoData.count >= 20 else { return nil }
         guard sfoData.u32LE(at: 0) == 0x46535000 else { return nil } // "\0PSF"
 
@@ -54,14 +56,14 @@ public enum PSPParamSFO: Sendable {
 private extension Data {
     func u16LE(at offset: Int) -> UInt16 {
         guard offset + 2 <= count else { return 0 }
-        return UInt16(self[offset]) | (UInt16(self[offset + 1]) << 8)
+        return UInt16(self[startIndex + offset]) | (UInt16(self[startIndex + offset + 1]) << 8)
     }
 
     func u32LE(at offset: Int) -> UInt32 {
         guard offset + 4 <= count else { return 0 }
-        return UInt32(self[offset])
-            | (UInt32(self[offset + 1]) << 8)
-            | (UInt32(self[offset + 2]) << 16)
-            | (UInt32(self[offset + 3]) << 24)
+        return UInt32(self[startIndex + offset])
+            | (UInt32(self[startIndex + offset + 1]) << 8)
+            | (UInt32(self[startIndex + offset + 2]) << 16)
+            | (UInt32(self[startIndex + offset + 3]) << 24)
     }
 }
