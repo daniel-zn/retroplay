@@ -26,9 +26,13 @@ Q = [f"Q{i}" for i in range(SLOTS)]
 W = "W"  # quick.writing.state: the core's in-place target (fixed design only)
 
 
-def rotate_and_promote():
+def rotate_and_promote(fs=None):
     steps = []
-    for d in range(SLOTS - 1, 0, -1):
+    if OLD or fs is None:
+        start = SLOTS - 1
+    else:
+        start = next((i for i in range(SLOTS) if Q[i] not in fs), SLOTS - 1)
+    for d in range(start, 0, -1):
         def rm(fs, d=d):
             fs = dict(fs); fs.pop(Q[d], None); return fs
         def mv(fs, d=d):
@@ -54,7 +58,7 @@ def save_steps(fs, version):
     steps.append(staging)
     if not OLD and P in fs:
         # stagingSaveURL finishes an interrupted commit: a pending file is always complete.
-        steps += rotate_and_promote()
+        steps += rotate_and_promote(fs)
     def start(fs):
         fs = dict(fs); fs[target] = (version, False); return fs
     def finish(fs):

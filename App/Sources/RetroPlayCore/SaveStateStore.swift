@@ -87,18 +87,23 @@ public enum SaveStateStore: Sendable {
         try rotateInPending(directory: dir, fileManager: fileManager)
     }
 
-    /// Shifts slots 0...3 one older (dropping slot 4) and renames the pending file to slot 0.
-    /// Every step is one rename or unlink, so a crash between steps leaves the pending file to
-    /// finish the job on the next save.
+    /// Shifts slots down into the first empty slot (or drops slot 4 when all slots are full) and
+    /// renames the pending file to slot 0. Starting at the first empty slot makes recovery from a
+    /// crash mid-rotation resume where it left off instead of shifting older slots a second time.
     private static func rotateInPending(directory dir: URL, fileManager: FileManager) throws {
-        for destinationSlot in stride(from: maximumSaveCount - 1, through: 1, by: -1) {
-            let source = saveURL(slot: destinationSlot - 1, directory: dir)
-            let destination = saveURL(slot: destinationSlot, directory: dir)
-            if fileManager.fileExists(atPath: destination.path) {
-                try fileManager.removeItem(at: destination)
-            }
-            if fileManager.fileExists(atPath: source.path) {
-                try fileManager.moveItem(at: source, to: destination)
+        let startSlot = (0..<maximumSaveCount).first { slot in
+            !fileManager.fileExists(atPath: saveURL(slot: slot, directory: dir).path)
+        } ?? (maximumSaveCount - 1)
+        if startSlot > 0 {
+            for destinationSlot in stride(from: startSlot, through: 1, by: -1) {
+                let source = saveURL(slot: destinationSlot - 1, directory: dir)
+                let destination = saveURL(slot: destinationSlot, directory: dir)
+                if fileManager.fileExists(atPath: destination.path) {
+                    try fileManager.removeItem(at: destination)
+                }
+                if fileManager.fileExists(atPath: source.path) {
+                    try fileManager.moveItem(at: source, to: destination)
+                }
             }
         }
         try fileManager.moveItem(at: pendingSaveURL(directory: dir), to: saveURL(slot: 0, directory: dir))

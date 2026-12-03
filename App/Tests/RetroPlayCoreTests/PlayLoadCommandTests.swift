@@ -67,11 +67,14 @@ final class PlayLoadCommandTests: XCTestCase {
         )
     }
 
+    /// Quick load is allowed when only a completed pending save (from an interrupted commit) exists.
     func testGateAllowsQuickLoadWhenOnlyPendingQuickSaveExists() throws {
         let (paths, cleanup) = try makeSandboxPaths()
         defer { cleanup() }
         let gameID = UUID()
-        let pending = try SaveStateStore.stagingSaveURL(system: .psp, gameID: gameID, paths: paths)
+        let dir = SaveStateStore.quickSaveDirectory(system: .psp, gameID: gameID, paths: paths)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let pending = dir.appendingPathComponent("quick.pending.state")
         try Data("pending".utf8).write(to: pending)
         let entries = SaveStateStore.resolvedEntries(system: .psp, gameID: gameID, paths: paths)
 
