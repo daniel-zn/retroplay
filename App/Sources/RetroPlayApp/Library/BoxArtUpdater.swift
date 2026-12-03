@@ -8,27 +8,21 @@ import RetroPlayCore
 @MainActor
 final class BoxArtUpdater {
     /// Settings → Library → Download Box Art.
-    static let enabledKey = "retroplay.downloadBoxArt"
+    nonisolated static let enabledKey = "retroplay.downloadBoxArt"
 
-    private let covers: CoverArtStore
-    private let indexCache: BoxArtIndexCache
+    private let paths: SavePaths
     private let downloader: BoxArtDownloader
     private var running = false
     /// The newest game list; a call while a pass runs only updates it and asks for one more pass.
     private var latest: [LibraryGame] = []
     private var again = false
 
-    init(
-        covers: CoverArtStore = CoverArtStore(),
-        indexCache: BoxArtIndexCache = BoxArtIndexCache(),
-        downloader: BoxArtDownloader = BoxArtDownloader()
-    ) {
-        self.covers = covers
-        self.indexCache = indexCache
+    init(paths: SavePaths = SavePaths(), downloader: BoxArtDownloader = BoxArtDownloader()) {
+        self.paths = paths
         self.downloader = downloader
     }
 
-    static var isEnabled: Bool {
+    nonisolated static var isEnabled: Bool {
         UserDefaults.standard.object(forKey: enabledKey) as? Bool ?? true
     }
 
@@ -50,16 +44,14 @@ final class BoxArtUpdater {
 
     /// Settings turned box art back on: try every game again.
     func forgetLookups() {
-        indexCache.forgetLookups()
+        BoxArtIndexCache(paths: paths).forgetLookups()
     }
 
+    /// Every file this reads (a cover marker per game, the cached lists) and every cover it
+    /// writes is handled off the main thread; only `changed` runs on it.
     private func pass(_ games: [LibraryGame], changed: @escaping (UUID) -> Void) async {
-        let now = Date()
-        let lookedUp = indexCache.lookedUp()
-        let pending = games.filter { game in
-            ![.boxArt, .custom].contains(covers.origin(forGameID: game.id))
-                && (lookedUp[game.id].map { now.timeIntervalSince($0) > BoxArtIndexCache.maxAge } ?? true)
-        }
+        let paths = paths
+        let pending = await Task.detached(priority: .utility) { Self.pending(games, paths: paths) }.value
         for (system, systemGames) in Dictionary(grouping: pending, by: \.systemID) {
             guard Self.isEnabled, let names = await names(for: system) else { continue }
             let serials = systemGames.contains { $0.pspProductID != nil } ? await serials(for: system) : [:]
@@ -68,20 +60,26 @@ final class BoxArtUpdater {
                 Self.match(systemGames, names: names, serials: serials)
             }.value
             var done: [UUID] = []
+            var downloads: [(id: UUID, name: String)] = []
             for (game, match) in zip(systemGames, matches) {
-                guard Self.isEnabled else { break }
-                guard let name = match else {
-                    done.append(game.id)
-                    continue
-                }
-                // A failed download (offline) isn't recorded, so the next pass tries again.
-                guard let data = try? await downloader.image(for: system, name: name) else { continue }
-                if (try? covers.installBoxArt(data, forGameID: game.id)) == true {
-                    changed(game.id)
-                }
-                done.append(game.id)
+                if let match { downloads.append((game.id, match)) } else { done.append(game.id) }
             }
-            indexCache.markLookedUp(done)
+            done += await downloader.installBoxArt(
+                downloads, system: system, paths: paths, keepGoing: { Self.isEnabled }, installed: changed
+            )
+            let finished = done
+            await Task.detached(priority: .utility) { BoxArtIndexCache(paths: paths).markLookedUp(finished) }.value
+        }
+    }
+
+    /// Games without box art or the player's own picture, not looked up within `maxAge`.
+    nonisolated private static func pending(_ games: [LibraryGame], paths: SavePaths) -> [LibraryGame] {
+        let covers = CoverArtStore(paths: paths)
+        let now = Date()
+        let lookedUp = BoxArtIndexCache(paths: paths).lookedUp()
+        return games.filter { game in
+            ![.boxArt, .custom].contains(covers.origin(forGameID: game.id))
+                && (lookedUp[game.id].map { now.timeIntervalSince($0) > BoxArtIndexCache.maxAge } ?? true)
         }
     }
 
@@ -97,16 +95,23 @@ final class BoxArtUpdater {
     }
 
     private func serials(for system: SystemID) async -> [String: [String]] {
-        if let cached = indexCache.serials(for: system) { return cached }
+        let paths = paths
+        if let cached = await Task.detached(priority: .utility, operation: {
+            BoxArtIndexCache(paths: paths).serials(for: system)
+        }).value { return cached }
         guard let serials = try? await downloader.serials(for: system), !serials.isEmpty else { return [:] }
-        indexCache.store(serials: serials, for: system)
+        await Task.detached(priority: .utility) { BoxArtIndexCache(paths: paths).store(serials: serials, for: system) }.value
         return serials
     }
 
+    /// The system's box art list: thousands of names, so read and written off the main thread.
     private func names(for system: SystemID) async -> [String]? {
-        if let cached = indexCache.names(for: system) { return cached }
+        let paths = paths
+        if let cached = await Task.detached(priority: .utility, operation: {
+            BoxArtIndexCache(paths: paths).names(for: system)
+        }).value { return cached }
         guard let names = try? await downloader.index(for: system), !names.isEmpty else { return nil }
-        indexCache.store(names, for: system)
+        await Task.detached(priority: .utility) { BoxArtIndexCache(paths: paths).store(names, for: system) }.value
         return names
     }
 }

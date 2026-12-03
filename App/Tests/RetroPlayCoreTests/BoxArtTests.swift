@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+import os
 import UIKit
 import XCTest
 @testable import RetroPlayCore
@@ -149,6 +150,52 @@ final class BoxArtTests: XCTestCase {
         XCTAssertNotNil(cache.lookedUp()[id])
         cache.forgetLookups()
         XCTAssertTrue(cache.lookedUp().isEmpty)
+    }
+
+    /// A library's covers download six at a time, not one after another: 12 covers that take
+    /// 0.2 s each arrive in about two round trips, every one is stored and reported, and a
+    /// failed download isn't counted as looked up (the next pass tries it again).
+    func testBoxArtDownloadsRunSideBySide() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("rp-boxart-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let paths = SavePaths(documentsURL: root)
+        let png = Self.png(width: 40, height: 60)
+        let flight = OSAllocatedUnfairLock(initialState: (now: 0, most: 0))
+        let downloader = BoxArtDownloader { url in
+            flight.withLock { $0.now += 1; $0.most = max($0.most, $0.now) }
+            defer { flight.withLock { $0.now -= 1 } }
+            try await Task.sleep(for: .milliseconds(200))
+            if url.absoluteString.contains("Offline") { throw URLError(.notConnectedToInternet) }
+            return png
+        }
+        let jobs = (0..<12).map { (id: UUID(), name: "Game \($0) (USA)") } + [(id: UUID(), name: "Offline (USA)")]
+        var installed: [UUID] = []
+
+        let started = ContinuousClock.now
+        let lookedUp = await downloader.installBoxArt(jobs, system: .gba, paths: paths) { installed.append($0) }
+        let elapsed = ContinuousClock.now - started
+
+        XCTAssertEqual(flight.withLock { $0.most }, 6)
+        XCTAssertLessThan(elapsed, .milliseconds(1_200), "13 downloads one at a time take 2.6 s")
+        XCTAssertEqual(Set(lookedUp), Set(jobs.dropLast().map(\.id)))
+        XCTAssertEqual(Set(installed), Set(lookedUp))
+        let covers = CoverArtStore(paths: paths)
+        XCTAssertTrue(jobs.dropLast().allSatisfy { covers.origin(forGameID: $0.id) == .boxArt })
+    }
+
+    /// Turning box art off mid-pass starts no more downloads.
+    func testBoxArtDownloadsStopWhenTurnedOff() async {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("rp-boxart-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fetches = OSAllocatedUnfairLock(initialState: 0)
+        let downloader = BoxArtDownloader { _ in
+            fetches.withLock { $0 += 1 }
+            throw URLError(.notConnectedToInternet)
+        }
+        let jobs = (0..<20).map { (id: UUID(), name: "Game \($0)") }
+        _ = await downloader.installBoxArt(jobs, system: .gba, paths: SavePaths(documentsURL: root), width: 2,
+                                           keepGoing: { fetches.withLock { $0 } < 4 }) { _ in }
+        XCTAssertLessThanOrEqual(fetches.withLock { $0 }, 5)
     }
 
     private static func png(width: Int, height: Int) -> Data {

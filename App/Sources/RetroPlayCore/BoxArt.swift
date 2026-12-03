@@ -315,3 +315,44 @@ public struct BoxArtDownloader: Sendable {
         try await fetch(BoxArt.imageURL(for: system, name: name))
     }
 }
+
+public extension BoxArtDownloader {
+    /// Box art for several games of one system, `width` downloads at a time (one at a time, a
+    /// new library's covers took a round trip each). Covers are shrunk and stored off the
+    /// caller's actor; `installed` runs on it for each cover written. Returns the games looked
+    /// up; a failed download (offline) is left out, so the next pass tries it again.
+    func installBoxArt(
+        _ jobs: [(id: UUID, name: String)],
+        system: SystemID,
+        paths: SavePaths,
+        width: Int = 6,
+        isolation: isolated (any Actor)? = #isolation,
+        keepGoing: () -> Bool = { true },
+        installed: (UUID) -> Void
+    ) async -> [UUID] {
+        await withTaskGroup(of: (id: UUID, stored: Bool)?.self) { group in
+            var queued = jobs.makeIterator()
+            var running = 0
+            var lookedUp: [UUID] = []
+            while true {
+                while running < max(1, width), keepGoing(), let job = queued.next() {
+                    group.addTask { await self.fetchAndStore(job.id, name: job.name, system: system, paths: paths) }
+                    running += 1
+                }
+                guard running > 0, let result = await group.next() else { break }
+                running -= 1
+                guard let result else { continue }
+                if result.stored { installed(result.id) }
+                lookedUp.append(result.id)
+            }
+            return lookedUp
+        }
+    }
+
+    /// One cover, downloaded then stored. Nil when the download failed.
+    private func fetchAndStore(_ id: UUID, name: String, system: SystemID, paths: SavePaths) async -> (id: UUID, stored: Bool)? {
+        guard let data = try? await image(for: system, name: name) else { return nil }
+        let stored = (try? CoverArtStore(paths: paths).installBoxArt(data, forGameID: id)) == true
+        return (id, stored)
+    }
+}
