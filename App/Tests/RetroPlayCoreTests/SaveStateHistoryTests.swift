@@ -62,7 +62,6 @@ final class SaveStateHistoryTests: XCTestCase {
         let entries = SaveStateStore.entries(system: .nds, gameID: gameID, paths: paths)
         XCTAssertEqual(entries.map(\.slot), [1])
         XCTAssertEqual(try String(contentsOf: entries[0].url, encoding: .utf8), "older")
-        XCTAssertFalse(SaveStateStore.quickSaveExists(system: .nds, gameID: gameID, paths: paths))
     }
 
     /// A pending save left by a commit interrupted mid-rotation is listed first, with slot 0 still listed as a fallback.
@@ -178,8 +177,6 @@ final class SaveStateHistoryTests: XCTestCase {
         let entry = SaveStateStore.newestEntry(system: .gba, gameID: gameID, paths: paths)
         XCTAssertEqual(entry?.slot, 1)
         XCTAssertEqual(try String(contentsOf: XCTUnwrap(entry?.url), encoding: .utf8), "older")
-        XCTAssertTrue(SaveStateStore.anySaveExists(system: .gba, gameID: gameID, paths: paths))
-        XCTAssertFalse(SaveStateStore.quickSaveExists(system: .gba, gameID: gameID, paths: paths))
     }
 
     func testCommitRejectsMissingStagedFileWithoutDeletingCurrentSave() throws {

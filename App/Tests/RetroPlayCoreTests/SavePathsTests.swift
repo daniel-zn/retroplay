@@ -88,7 +88,7 @@ final class SavePathsTests: XCTestCase {
         defer { try? fm.removeItem(at: root) }
         let paths = SavePaths(fileManager: fm, documentsURL: root)
         let id = UUID()
-        XCTAssertFalse(SaveStateStore.quickSaveExists(system: .gba, gameID: id, paths: paths))
+        XCTAssertTrue(SaveStateStore.entries(system: .gba, gameID: id, paths: paths).isEmpty)
         let dir = SaveStateStore.quickSaveDirectory(system: .gba, gameID: id, paths: paths)
         XCTAssertTrue(dir.path.contains("/States/gba/"))
         XCTAssertFalse(fm.fileExists(atPath: dir.path))

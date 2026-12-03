@@ -138,16 +138,6 @@ public enum SaveStateStore: Sendable {
         return [pending] + committed
     }
 
-    public static func quickSaveExists(
-        system: SystemID,
-        gameID: UUID,
-        paths: SavePaths = SavePaths(),
-        fileManager: FileManager = .default
-    ) -> Bool {
-        let url = quickSaveDirectory(system: system, gameID: gameID, paths: paths)
-        return fileManager.fileExists(atPath: saveURL(slot: 0, directory: url).path)
-    }
-
     /// Newest available quick-save entry (slot 0 when present, otherwise the next oldest slot).
     public static func newestEntry(
         system: SystemID,
@@ -156,15 +146,6 @@ public enum SaveStateStore: Sendable {
         fileManager: FileManager = .default
     ) -> Entry? {
         resolvedEntries(system: system, gameID: gameID, paths: paths, fileManager: fileManager).first
-    }
-
-    public static func anySaveExists(
-        system: SystemID,
-        gameID: UUID,
-        paths: SavePaths = SavePaths(),
-        fileManager: FileManager = .default
-    ) -> Bool {
-        newestEntry(system: system, gameID: gameID, paths: paths, fileManager: fileManager) != nil
     }
 
     public static func removeAllSaves(

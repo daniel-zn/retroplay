@@ -31,13 +31,6 @@ public struct EmulatorInputState: Sendable, Equatable {
     }
 
     public static let neutral = EmulatorInputState()
-
-    /// Analog as signed 8-bit (N64 range ±`maxMagnitude`).
-    public func analogInt8(maxMagnitude: Float = 80) -> (x: Int8, y: Int8) {
-        let x = (max(-1, min(1, analogX)) * maxMagnitude).rounded()
-        let y = (max(-1, min(1, analogY)) * maxMagnitude).rounded()
-        return (Int8(clamping: Int(x)), Int8(clamping: Int(y)))
-    }
 }
 
 /// Button bits for GBA (matches mGBA key masks).

@@ -77,21 +77,6 @@ public enum SystemID: String, CaseIterable, Codable, Sendable, Identifiable {
         }
     }
 
-    /// Native video size (NDS is both screens stacked).
-    public var nativeScreenSize: (width: Int, height: Int) {
-        switch self {
-        case .gba: return (240, 160)
-        case .n64: return (640, 480)
-        case .nds: return (256, 384)
-        case .psp: return (480, 272)
-        case .nes: return (256, 240)
-        case .snes: return (256, 224)
-        case .genesis: return (320, 224)
-        case .atari7800: return (320, 223)
-        case .ps1: return (320, 240)
-        }
-    }
-
     /// Display aspect ratio (width / height) of the whole game image.
     public var screenAspect: Double {
         switch self {

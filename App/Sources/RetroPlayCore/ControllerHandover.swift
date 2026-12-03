@@ -8,9 +8,6 @@ public enum ControllerHandover {
     /// Seconds the touch controls take to fade in or out.
     public static let fade: Double = 0.25
 
-    /// Whether losing the controller pauses the game: no, the touch controls take over.
-    public static let pausesOnDisconnect = false
-
     /// Whether the touch controls show: without a controller, or with one when the player
     /// asked for both.
     public static func showsTouchControls(hasController: Bool, touchWithController: Bool) -> Bool {

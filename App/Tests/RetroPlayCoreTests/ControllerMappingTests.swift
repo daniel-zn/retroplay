@@ -34,11 +34,4 @@ final class ControllerMappingTests: XCTestCase {
         let mapped = ControllerMapping.map(pad, for: .nds)
         XCTAssertEqual(mapped.buttons, NDSInput([.x, .y, .start]).rawValue)
     }
-
-    func testInputStateAnalogInt8() {
-        let state = EmulatorInputState(analogX: 1, analogY: -0.5)
-        let v = state.analogInt8()
-        XCTAssertEqual(v.x, 80)
-        XCTAssertEqual(v.y, -40)
-    }
 }

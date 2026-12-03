@@ -13,8 +13,6 @@ public enum RetroPlayTypeface {
     /// The titles' face: the family's italic.
     public static let titlePostScriptName = "YoureGoneThin-Italic"
     public static let titleFileName = "YoureGoneThin-Italic.otf"
-    /// Every bundled file, as Info.plist lists them.
-    public static let fileNames = [fileName, titleFileName]
     /// Extra space between letters: none, the face is spaced for text already.
     public static let tracking: CGFloat = 0
 }

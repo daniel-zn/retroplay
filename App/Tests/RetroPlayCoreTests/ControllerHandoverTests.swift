@@ -9,10 +9,6 @@ final class ControllerHandoverTests: XCTestCase {
         XCTAssertLessThanOrEqual(ControllerHandover.fade, 0.35)
     }
 
-    func testLosingTheControllerKeepsTheGameRunning() {
-        XCTAssertFalse(ControllerHandover.pausesOnDisconnect)
-    }
-
     func testTouchControlsShowWithoutAController() {
         XCTAssertTrue(ControllerHandover.showsTouchControls(hasController: false, touchWithController: false))
         XCTAssertFalse(ControllerHandover.showsTouchControls(hasController: true, touchWithController: false))

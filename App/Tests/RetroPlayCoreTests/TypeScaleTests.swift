@@ -17,10 +17,12 @@ final class TypeScaleTests: XCTestCase {
         .deletingLastPathComponent()   // App
         .deletingLastPathComponent()   // repository
         .appendingPathComponent("AppHost/Supporting", isDirectory: true)
+    /// The bundled font files, as Info.plist lists them.
+    private static let fileNames = ["YoureGoneThin-Regular.otf", "YoureGoneThin-Italic.otf"]
 
     override class func setUp() {
         super.setUp()
-        for file in RetroPlayTypeface.fileNames {
+        for file in fileNames {
             CTFontManagerRegisterFontsForURL(supporting.appendingPathComponent(file) as CFURL, .process, nil)
         }
     }
@@ -28,11 +30,10 @@ final class TypeScaleTests: XCTestCase {
     func testTheFaceIsBundledAndTheOnlyFontInInfoPlist() throws {
         let plist = try XCTUnwrap(NSDictionary(contentsOf: Self.supporting.appendingPathComponent("Info.plist")))
         let fonts = try XCTUnwrap(plist["UIAppFonts"] as? [String])
-        XCTAssertEqual(RetroPlayTypeface.fileNames, ["YoureGoneThin-Regular.otf", "YoureGoneThin-Italic.otf"])
-        for file in RetroPlayTypeface.fileNames {
+        for file in Self.fileNames {
             XCTAssertTrue(FileManager.default.fileExists(atPath: Self.supporting.appendingPathComponent(file).path), file)
         }
-        XCTAssertEqual(fonts, RetroPlayTypeface.fileNames)
+        XCTAssertEqual(fonts, Self.fileNames)
     }
 
     func testEveryStyleResolvesToYoureGoneThinWithoutSyntheticTraits() {
