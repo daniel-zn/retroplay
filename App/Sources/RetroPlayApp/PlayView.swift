@@ -796,6 +796,8 @@ public struct PlayView: View {
 
     /// Writes to a staging file, then rotates it in as the newest of five saves.
     private func writeQuickSave(_ core: any EmulatorCore) async throws {
+        // One writer at a time: every caller claims `busy` before its first await.
+        assert(busy, "writeQuickSave runs only while busy is held")
         let staged = try SaveStateStore.stagingSaveURL(system: system, gameID: game.id)
         do {
             try await core.saveState(to: staged)
@@ -941,17 +943,22 @@ public struct PlayView: View {
         // Stop the game first: its teardown flush would otherwise overwrite the imported file.
         if let running = core {
             // Keep the session: if the save cannot be written, change nothing.
-            if running.supportsSaveState, !autoResumePending, await !running.hadRuntimeError() {
+            if running.supportsSaveState, !autoResumePending {
+                // Held across the await below too: a background save must not start a second
+                // write of the same staging file meanwhile (invariant T4).
                 busy = true
-                running.pause()
-                do {
-                    try await writeQuickSave(running)
-                    busy = false
-                } catch {
-                    busy = false
-                    saveImportMessage = "Couldn't save your progress before importing, so nothing was changed. \(error.localizedDescription)"
-                    return
+                // A core stopped on a runtime error would save (and later resume) the broken state.
+                if await !running.hadRuntimeError() {
+                    running.pause()
+                    do {
+                        try await writeQuickSave(running)
+                    } catch {
+                        busy = false
+                        saveImportMessage = "Couldn't save your progress before importing, so nothing was changed. \(error.localizedDescription)"
+                        return
+                    }
                 }
+                busy = false
             }
             guard !didLeave, core === running else { return }
             sessionToken = sessionToken.bumped()
@@ -1003,16 +1010,18 @@ public struct PlayView: View {
         if autoSave, LeavePlayPolicy.shouldAutoSaveAfterWaiting(saveStillBusy: !idle),
            // Before the N64 resume lands the core shows the intro; saving would replace slot 0.
            !autoResumePending,
-           let core, core.supportsSaveState,
-           // A core stopped on a runtime error would save (and later resume) the broken state.
-           await !core.hadRuntimeError() {
+           let core, core.supportsSaveState {
+            // Claimed before the await below, so no other writer starts meanwhile (invariant T4).
             busy = true
             defer { busy = false }
-            core.pause()
-            do {
-                try await writeQuickSave(core)
-            } catch {
-                NSLog("RP auto-save failed system=%@ error=%@", system.rawValue, String(describing: error))
+            // A core stopped on a runtime error would save (and later resume) the broken state.
+            if await !core.hadRuntimeError() {
+                core.pause()
+                do {
+                    try await writeQuickSave(core)
+                } catch {
+                    NSLog("RP auto-save failed system=%@ error=%@", system.rawValue, String(describing: error))
+                }
             }
         }
         sessionToken = sessionToken.bumped()
