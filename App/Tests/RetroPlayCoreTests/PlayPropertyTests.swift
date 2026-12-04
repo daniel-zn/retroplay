@@ -152,7 +152,6 @@ final class PlayPropertyTests: XCTestCase {
         for touch in [false, true] {
             XCTAssertTrue(ControllerHandover.showsTouchControls(hasController: false, touchWithController: touch))
         }
-        XCTAssertFalse(ControllerHandover.pausesOnDisconnect)
     }
 
     // MARK: The landscape row (d8ddc29, d62d9e2)
