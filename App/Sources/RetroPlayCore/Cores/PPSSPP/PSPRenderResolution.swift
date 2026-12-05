@@ -49,9 +49,12 @@ public enum PSPRenderResolution: Int, CaseIterable, Sendable, Identifiable {
     /// The multiple of 480 × 272 to render at when the picture is `displayPixels` large.
     public func scale(forDisplayPixels displayPixels: CGSize) -> Int {
         guard self == .auto else { return rawValue }
-        guard displayPixels.width > 0, displayPixels.height > 0 else { return Self.autoFallbackScale }
+        guard displayPixels.width.isFinite, displayPixels.height.isFinite,
+              displayPixels.width > 0, displayPixels.height > 0
+        else { return Self.autoFallbackScale }
         // Whichever axis the picture is stretched more along (fill mode crops the other).
         let ratio = max(displayPixels.width / Self.nativeSize.width, displayPixels.height / Self.nativeSize.height)
-        return min(Self.autoMaximumScale, max(1, Int(ratio.rounded())))
+        guard ratio.isFinite else { return Self.autoMaximumScale }
+        return min(Self.autoMaximumScale, max(1, Int(min(Double(Self.autoMaximumScale), ratio.rounded()))))
     }
 }

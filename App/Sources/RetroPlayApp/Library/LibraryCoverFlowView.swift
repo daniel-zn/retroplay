@@ -375,10 +375,11 @@ struct LibraryCoverFlowView<Header: View>: View {
     /// D-pad / stick left and right move a cover; A plays the middle one.
     private func handle(_ command: ControllerNavCommand) {
         guard !games.isEmpty else { return }
+        let current = min(max(0, liveIndex), games.count - 1)
         switch command {
-        case .left: move(to: max(0, liveIndex - 1), animated: true)
-        case .right: move(to: min(games.count - 1, liveIndex + 1), animated: true)
-        case .confirm: onSelect(games[min(liveIndex, games.count - 1)])
+        case .left: move(to: max(0, current - 1), animated: true)
+        case .right: move(to: min(games.count - 1, current + 1), animated: true)
+        case .confirm: onSelect(games[current])
         case .up, .down, .back, .previousPage, .nextPage: break
         }
     }

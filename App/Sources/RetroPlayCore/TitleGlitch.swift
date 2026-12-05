@@ -80,7 +80,7 @@ public struct TitleGlitch: Sendable, Equatable {
 
     /// The burst under way at `t` (seconds since the title appeared) and how far into it; nil: none.
     private func burst(at t: Double) -> (k: Int, into: Double)? {
-        guard t >= 0 else { return nil }
+        guard t.isFinite, t >= 0 else { return nil }
         var k = 0
         var start = burstStart(0)
         while true {
@@ -128,10 +128,11 @@ public struct TitleGlitch: Sendable, Equatable {
     /// When what `frame(at:)` shows next changes after `t`: the end of this frame in a burst,
     /// else the next burst's start. The view sleeps until then (nil: never, frozen or Reduce Motion).
     public func nextChange(after t: Double, reduceMotion: Bool) -> Double? {
-        guard !reduceMotion, frozen == nil else { return nil }
+        guard !reduceMotion, frozen == nil, t.isFinite else { return nil }
         // Asked at a boundary (as a view that just woke for it is), the sums behind burst
         // starts can round either side of it: look just past it, so the answer is always later.
         let t = t + 1e-6
+        guard t.isFinite else { return nil }
         if let (k, into) = burst(at: t) {
             let index = min(frameCount(k) - 1, Int(into / Self.cycle))
             return t - into + Double(index + 1) * Self.cycle

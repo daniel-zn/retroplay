@@ -13,8 +13,11 @@ public enum PadHitTesting {
         deadzone: Double = 10,
         diagonalRatio: Double = 0.38
     ) -> (up: Bool, down: Bool, left: Bool, right: Bool) {
-        let mag = (dx * dx + dy * dy).squareRoot()
-        if mag < deadzone {
+        guard dx.isFinite, dy.isFinite, deadzone.isFinite, diagonalRatio.isFinite else {
+            return (false, false, false, false)
+        }
+        let mag = hypot(dx, dy)
+        if !mag.isFinite || mag < deadzone {
             return (false, false, false, false)
         }
         let ax = abs(dx)
@@ -35,11 +38,13 @@ public enum PadHitTesting {
         maxMagnitude: Int8 = 80,
         deadzone: Double = 0.12
     ) -> (x: Int8, y: Int8) {
-        guard radius > 0 else { return (0, 0) }
+        guard dx.isFinite, dy.isFinite, radius.isFinite, radius > 0,
+              deadzone.isFinite, deadzone >= 0
+        else { return (0, 0) }
         var nx = dx / radius
         var ny = -dy / radius
-        let mag = (nx * nx + ny * ny).squareRoot()
-        if mag < deadzone {
+        let mag = hypot(nx, ny)
+        if !mag.isFinite || mag < deadzone {
             return (0, 0)
         }
         if mag > 1 {
@@ -58,9 +63,10 @@ public enum PadHitTesting {
     /// Games that read speed from the larger axis otherwise walk on every diagonal. Same
     /// conversion as PPSSPP's own frontends for circular sticks (`ConvertAnalogStick`).
     public static func circleToSquare(x: Double, y: Double) -> (x: Double, y: Double) {
+        guard x.isFinite, y.isFinite else { return (0, 0) }
         let largest = max(abs(x), abs(y))
         guard largest > 0 else { return (0, 0) }
-        let push = min((x * x + y * y).squareRoot(), 1)
+        let push = min(hypot(x, y), 1)
         let scale = push / largest
         return (min(max(x * scale, -1), 1), min(max(y * scale, -1), 1))
     }
@@ -73,11 +79,13 @@ public enum PadHitTesting {
         radius: Double,
         deadzone: Double = 0.1
     ) -> (x: Double, y: Double) {
-        guard radius > 0 else { return (0, 0) }
+        guard dx.isFinite, dy.isFinite, radius.isFinite, radius > 0,
+              deadzone.isFinite, deadzone >= 0, deadzone < 1
+        else { return (0, 0) }
         let nx = dx / radius
         let ny = -dy / radius
-        let mag = (nx * nx + ny * ny).squareRoot()
-        guard mag > deadzone else { return (0, 0) }
+        let mag = hypot(nx, ny)
+        guard mag.isFinite, mag > deadzone else { return (0, 0) }
         let clamped = min(mag, 1)
         let scaled = (clamped - deadzone) / (1 - deadzone)
         return (nx / mag * scaled, ny / mag * scaled)
@@ -90,7 +98,9 @@ public enum PadHitTesting {
         width: Double,
         height: Double
     ) -> (x: UInt16, y: UInt16) {
-        guard width > 0, height > 0 else { return (0, 0) }
+        guard x.isFinite, y.isFinite, width.isFinite, height.isFinite,
+              width > 0, height > 0
+        else { return (0, 0) }
         let nx = min(1, max(0, x / width))
         let ny = min(1, max(0, y / height))
         return (UInt16((nx * 255).rounded(.down)), UInt16((ny * 191).rounded(.down)))
