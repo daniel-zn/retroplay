@@ -5,8 +5,8 @@ import XCTest
 /// Folder walk, File Provider coordination, read errors, missing/wrong item kinds,
 /// case-sensitive PSP slot spellings, and empty-listing SMB snapshot unpacking.
 final class SaveImportWalkAndProviderTests: SaveImportTestCase {
-    private var ff4: LibraryGame { psp("FF4", "ULUS10560") }
-    private var atv: LibraryGame { psp("ATV Offroad Fury Pro", "UCUS98648") }
+    private lazy var ff4 = psp("FF4", "ULUS10560")
+    private lazy var atv = psp("ATV Offroad Fury Pro", "UCUS98648")
     private var snapshots: [String] { (try? fm.contentsOfDirectory(atPath: FolderSnapshot.root.path)) ?? [] }
 
     private func listsNothing(_ names: Set<String>) {
