@@ -84,11 +84,10 @@ final class PadHitTestingTests: XCTestCase {
 
     func testAnalogProducesN64StickRange() {
         let sample = PadHitTesting.analog(dx: 24, dy: -24, radius: 48, maxMagnitude: 80)
-        let stick = N64AnalogStick(x: sample.x, y: sample.y)
-        XCTAssertGreaterThan(stick.x, 0)
-        XCTAssertGreaterThan(stick.y, 0)
-        XCTAssertLessThanOrEqual(abs(Int(stick.x)), 80)
-        XCTAssertLessThanOrEqual(abs(Int(stick.y)), 80)
+        XCTAssertGreaterThan(sample.x, 0)
+        XCTAssertGreaterThan(sample.y, 0)
+        XCTAssertLessThanOrEqual(abs(Int(sample.x)), 80)
+        XCTAssertLessThanOrEqual(abs(Int(sample.y)), 80)
     }
 
     func testAnalogUnitDeadzoneAndClamp() {

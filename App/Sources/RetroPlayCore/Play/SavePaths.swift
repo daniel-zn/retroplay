@@ -171,13 +171,7 @@ public struct SavePaths: Sendable {
 
     /// SRAM file mirroring the ROM relative path under Saves/ with `.sav`.
     public func sramURL(forRelativeROMPath relativePath: String) -> URL {
-        let base = (relativePath as NSString).deletingPathExtension
-        let savRelative = base + ".sav"
-        if let url = resolvedURL(under: savesDirectory, relativePath: savRelative) {
-            return url
-        }
-        let leaf = ((relativePath as NSString).lastPathComponent as NSString).deletingPathExtension
-        return savesDirectory.appendingPathComponent(leaf + ".sav")
+        mirroredURL(under: savesDirectory, forRelativeROMPath: relativePath, suffix: ".sav")
     }
 
     /// Mupen64Plus-Next combined `.srm` under `Saves/n64/`, basename-matched to the ROM.
@@ -207,13 +201,16 @@ public struct SavePaths: Sendable {
     }
 
     public func stateURL(forRelativeROMPath relativePath: String, slot: Int) -> URL {
+        mirroredURL(under: statesDirectory, forRelativeROMPath: relativePath, suffix: ".slot\(slot).state")
+    }
+
+    private func mirroredURL(under baseDirectory: URL, forRelativeROMPath relativePath: String, suffix: String) -> URL {
         let base = (relativePath as NSString).deletingPathExtension
-        let stateRelative = "\(base).slot\(slot).state"
-        if let url = resolvedURL(under: statesDirectory, relativePath: stateRelative) {
+        if let url = resolvedURL(under: baseDirectory, relativePath: base + suffix) {
             return url
         }
         let leaf = ((relativePath as NSString).lastPathComponent as NSString).deletingPathExtension
-        return statesDirectory.appendingPathComponent("\(leaf).slot\(slot).state")
+        return baseDirectory.appendingPathComponent(leaf + suffix)
     }
 
     private func resolvedURL(under base: URL, relativePath: String) -> URL? {
@@ -259,44 +256,24 @@ public struct SavePaths: Sendable {
 
     /// Move Documents/ROMs, old Saves UUID states, N64Saves, and PPSSPP into the current layout.
     public func migrateLegacyLayout(fileManager: FileManager = .default) throws {
-        let legacyROMs = documentsURL.appendingPathComponent("ROMs", isDirectory: true)
-        try mergeDirectory(legacyROMs, into: gamesDirectory, fileManager: fileManager)
-
+        try mergeDirectory(documentsURL.appendingPathComponent("ROMs", isDirectory: true), into: gamesDirectory, fileManager: fileManager)
         try migrateLegacyQuickStates(fileManager: fileManager)
-
         try migrateROMAdjacentSaves(fileManager: fileManager)
-
-        let legacyN64 = documentsURL.appendingPathComponent("N64Saves", isDirectory: true)
-        try mergeDirectory(legacyN64, into: n64SavesDirectory, fileManager: fileManager)
-
         // The merge is one level deep and the memory stick's PSP folder exists after the first
-        // launch, so slot folders move from SAVEDATA themselves (invariant F6).
+        // launch, so slot folders move from SAVEDATA themselves (invariant F6). The memory stick
+        // also used to be Saves/psp, with saves in PSP/SAVEDATA or SAVEDATA.
         let legacyPSP = documentsURL.appendingPathComponent("PPSSPP", isDirectory: true)
-        try mergeDirectory(
-            legacyPSP.appendingPathComponent("PSP", isDirectory: true)
-                .appendingPathComponent("SAVEDATA", isDirectory: true),
-            into: pspSavedataDirectory,
-            fileManager: fileManager
-        )
-        try mergeDirectory(legacyPSP, into: pspMemstickDirectory, fileManager: fileManager)
-
-        // The memory stick used to be Saves/psp. Saves there sat in PSP/SAVEDATA (game side)
-        // or SAVEDATA (PPSSPP side, see pspMemstickDirectory). Move both; leave the caches.
         let oldMemstick = savesDirectory.appendingPathComponent("psp", isDirectory: true)
-        for oldSavedata in [
-            oldMemstick.appendingPathComponent("PSP", isDirectory: true)
-                .appendingPathComponent("SAVEDATA", isDirectory: true),
-            oldMemstick.appendingPathComponent("SAVEDATA", isDirectory: true),
+        for (source, dest) in [
+            (documentsURL.appendingPathComponent("N64Saves", isDirectory: true), n64SavesDirectory),
+            (legacyPSP.appendingPathComponent("PSP/SAVEDATA", isDirectory: true), pspSavedataDirectory),
+            (legacyPSP, pspMemstickDirectory),
+            (oldMemstick.appendingPathComponent("PSP/SAVEDATA", isDirectory: true), pspSavedataDirectory),
+            (oldMemstick.appendingPathComponent("SAVEDATA", isDirectory: true), pspSavedataDirectory),
+            (documentsURL.appendingPathComponent("PPSSPPCache", isDirectory: true), cacheDirectory.appendingPathComponent("psp", isDirectory: true)),
         ] {
-            try mergeDirectory(oldSavedata, into: pspSavedataDirectory, fileManager: fileManager)
+            try mergeDirectory(source, into: dest, fileManager: fileManager)
         }
-
-        let legacyCache = documentsURL.appendingPathComponent("PPSSPPCache", isDirectory: true)
-        try mergeDirectory(
-            legacyCache,
-            into: cacheDirectory.appendingPathComponent("psp", isDirectory: true),
-            fileManager: fileManager
-        )
     }
 
     /// Older builds kept GBA battery saves next to the ROM (`Games/<rom>.sav`); drivers now

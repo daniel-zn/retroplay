@@ -76,23 +76,10 @@ public enum GameArtifactCleanup: Sendable {
         let base = baseName(of: game.relativePath)
         let baseShared = others.contains { baseName(of: $0.relativePath) == base }
         if !baseShared {
-            switch game.systemID {
-            case .n64:
+            if game.systemID != .psp {
                 attempt("battery save") {
-                    try removeItemIfPresent(
-                        paths.n64SRAMURL(forRelativeROMPath: game.relativePath),
-                        fileManager: fileManager
-                    )
+                    try removeItemIfPresent(paths.batterySaveURL(for: game), fileManager: fileManager)
                 }
-            case .gba, .nds, .nes, .snes, .genesis, .atari7800, .ps1:
-                attempt("battery save") {
-                    try removeItemIfPresent(
-                        paths.sramURL(forRelativeROMPath: game.relativePath),
-                        fileManager: fileManager
-                    )
-                }
-            case .psp:
-                break
             }
             for slot in 0...9 {
                 attempt("save state \(slot)") {

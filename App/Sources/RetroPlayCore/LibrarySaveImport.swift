@@ -2,6 +2,7 @@
 import Foundation
 import Observation
 import os
+import Synchronization
 import ZIPFoundation
 
 // Library-level save import: the player picks save files and folders (a RetroArch `saves/`
@@ -389,15 +390,6 @@ public enum SaveFolderScanner {
         case truncated
     }
 
-    /// Vita title IDs (PCSA00017, with their sce_sys folder) and Wii U account folders
-    /// (80000001): only these say a folder isn't RetroPlay's. Names like "PC" don't.
-    private static let vitaTitleID = try! NSRegularExpression(pattern: #"^PCS[A-Z][0-9]{5}$"#)
-    private static let wiiUAccount = try! NSRegularExpression(pattern: #"^800000[0-9a-f]{2}$"#)
-
-    private static func matches(_ pattern: NSRegularExpression, _ name: String) -> Bool {
-        pattern.firstMatch(in: name, range: NSRange(name.startIndex..<name.endIndex, in: name)) != nil
-    }
-
     /// What a folder is, from its own listing: a PSP save slot (a product ID and save name,
     /// in any case, with a PARAM.SFO), a folder to skip whole (a PSP-looking slot without
     /// PARAM.SFO, a PARAM.SFO under a name that isn't a save's), another system's save (a
@@ -409,11 +401,11 @@ public enum SaveFolderScanner {
     ) -> FolderDecision? {
         let name = folder.url.lastPathComponent
         let param = children.first { $0.name.uppercased() == "PARAM.SFO" && $0.item.kind == .file }
-        if matches(vitaTitleID, name) {
+        if name.wholeMatch(of: /PCS[A-Z][0-9]{5}/) != nil {
             if children.contains(where: { $0.name.lowercased() == "sce_sys" }) { return .otherSystem }
             if !completeListing { return .truncated }
         }
-        if matches(wiiUAccount, name) { return .otherSystem }
+        if name.wholeMatch(of: /800000[0-9a-f]{2}/) != nil { return .otherSystem }
         if SaveGameImporter.isValidPSPSaveFolderName(name.uppercased()) {
             if let param { return .pspSave(modified: param.item.modified) }
             if !completeListing { return .truncated }
@@ -800,7 +792,7 @@ public struct LibrarySaveImporter: Sendable {
             let choices = matches.filter { eligible.contains($0.systemID) }
             guard !choices.isEmpty else { continue }
             guard choices.count == 1, let game = choices.first else {
-                let names = choices.prefix(4).map { "\($0.displayName) (\(Self.shortSystem($0.systemID)))" }
+                let names = choices.prefix(4).map { "\($0.displayName) (\($0.systemID.shortName))" }
                 return .failure(SkippedSave(
                     name: name,
                     reason: "Fits more than one game: \(names.joined(separator: ", ")). Rename it to match one game's file."
@@ -826,7 +818,7 @@ public struct LibrarySaveImporter: Sendable {
         if !hinted.isEmpty, !hinted.contains(other.systemID) {
             return .failure(SkippedSave(
                 name: name,
-                reason: "Its folder or name says \(Self.systemList(hinted)), but it matches \(other.displayName) (\(Self.shortSystem(other.systemID))). Not imported."
+                reason: "Its folder or name says \(Self.systemList(hinted)), but it matches \(other.displayName) (\(other.systemID.shortName)). Not imported."
             ))
         }
         return .failure(SkippedSave(name: name, reason: rejection(ext: ext, size: size, system: other.systemID)))
@@ -910,37 +902,22 @@ public struct LibrarySaveImporter: Sendable {
         fileManager: FileManager
     ) -> Result<SaveImportItem, SkippedSave> {
         // Every copy of a game shares the memory stick folder: the first owner names the row,
-        // and all of them boot fresh.
-        // The longest matching ID owns the folder (invariant D3).
+        // and all of them boot fresh. Longest matching ID owns the folder (invariant D3).
         let ownerID = SaveGameImporter.pspSaveFolderOwner(name, among: pspProductIDs)
         let owners = ownerID.flatMap { ownersByID[$0] } ?? []
-        guard let game = owners.first else {
-            // Kept for when the game is added: installed under its own name, as PPSSPP looks
-            // it up, with the same checks and the same replace / keep choice.
-            let id = PSPSavedataInventory.leadingProductID(of: name.uppercased())
-            let placeholder = LibraryGame(displayName: id, systemID: .psp, relativePath: "", pspProductID: id)
-            do {
-                let plan = try importer.planPSPFolderImport(from: candidate.url, for: nil, paths: paths, fileManager: fileManager)
-                return .success(SaveImportItem(
-                    game: placeholder,
-                    sourceURL: candidate.url,
-                    sourceName: candidate.displayPath,
-                    plan: plan,
-                    forMissingGame: true
-                ))
-            } catch {
-                return .failure(SkippedSave(name: candidate.displayPath, reason: error.localizedDescription))
-            }
-        }
+        let owner = owners.first
+        let id = PSPSavedataInventory.leadingProductID(of: name.uppercased())
+        let displayGame = owner ?? LibraryGame(displayName: id, systemID: .psp, relativePath: "", pspProductID: id)
         do {
             // The check walks the slot folder by folder, each in its own coordinated read.
-            let plan = try importer.planPSPFolderImport(from: candidate.url, for: game, paths: paths, fileManager: fileManager)
+            let plan = try importer.planPSPFolderImport(from: candidate.url, for: owner, paths: paths, fileManager: fileManager)
             return .success(SaveImportItem(
-                game: game,
+                game: displayGame,
                 sourceURL: candidate.url,
                 sourceName: candidate.displayPath,
                 plan: plan,
-                gameIDs: owners.map(\.id)
+                gameIDs: owner != nil ? owners.map(\.id) : nil,
+                forMissingGame: owner == nil
             ))
         } catch {
             return .failure(SkippedSave(name: candidate.displayPath, reason: error.localizedDescription))
@@ -1067,21 +1044,7 @@ public struct LibrarySaveImporter: Sendable {
     }
 
     static func systemList(_ systems: Set<SystemID>) -> String {
-        systems.map(shortSystem).sorted().joined(separator: "/")
-    }
-
-    static func shortSystem(_ system: SystemID) -> String {
-        switch system {
-        case .gba: return "GBA"
-        case .n64: return "N64"
-        case .nds: return "DS"
-        case .psp: return "PSP"
-        case .nes: return "NES"
-        case .snes: return "SNES"
-        case .genesis: return "Genesis"
-        case .atari7800: return "7800"
-        case .ps1: return "PS1"
-        }
+        systems.map(\.shortName).sorted().joined(separator: "/")
     }
 }
 
@@ -1278,23 +1241,13 @@ public enum FreshBoot {
 
 /// Stops an import's file work: set by Stop (and when the task running it is cancelled), and
 /// checked by every listing and copy loop and by a coordinated read still waiting.
-public final class ImportCancellation: @unchecked Sendable {
-    private let lock = NSLock()
-    private var cancelled = false
+public final class ImportCancellation: Sendable {
+    private let cancelled = Atomic<Bool>(false)
 
     public init() {}
 
-    public func cancel() {
-        lock.lock()
-        cancelled = true
-        lock.unlock()
-    }
-
-    public var isCancelled: Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        return cancelled
-    }
+    public func cancel() { cancelled.store(true, ordering: .releasing) }
+    public var isCancelled: Bool { cancelled.load(ordering: .acquiring) }
 
     /// Throws once cancelled; a cancelled calling task counts too.
     func check() throws {
@@ -1315,18 +1268,12 @@ enum CoordinatedRead {
         q.qualityOfService = .userInteractive
         return q
     }()
-
-    private final class Outcome<T>: @unchecked Sendable {
-        let lock = NSLock()
-        var value: Result<T, Error>?
-    }
-
     static func run<T>(
         _ url: URL, _ cancellation: ImportCancellation = ImportCancellation(),
         options: NSFileCoordinator.ReadingOptions = [], _ body: @escaping (URL) throws -> T
     ) throws -> T {
         try cancellation.check()
-        let outcome = Outcome<T>()
+        let outcome = Mutex<UncheckedBox<Result<T, Error>>?>(nil)
         let coordinator = NSFileCoordinator(filePresenter: nil)
         let intent = NSFileAccessIntent.readingIntent(with: url, options: options)
         let done = DispatchSemaphore(value: 0)
@@ -1345,9 +1292,7 @@ enum CoordinatedRead {
                 value = Result { try box.value(intent.url) }
                 restore()
             }
-            outcome.lock.lock()
-            outcome.value = value
-            outcome.lock.unlock()
+            outcome.withLock { $0 = UncheckedBox(value) }
             done.signal()
         }
         while done.wait(timeout: .now() + .milliseconds(50)) == .timedOut {
@@ -1361,9 +1306,7 @@ enum CoordinatedRead {
                 throw CancellationError()
             }
         }
-        outcome.lock.lock()
-        defer { outcome.lock.unlock() }
-        return try outcome.value!.get()
+        return try outcome.withLock { $0!.value }.get()
     }
 
     /// Coordinates short reads in batches of `batchSize` intents (one `NSFileCoordinator`
@@ -1394,7 +1337,7 @@ enum CoordinatedRead {
                 for _ in slice { results.append(.failure(error)) }
                 continue
             }
-            let outcome = Outcome<[Result<T, Error>]>()
+            let outcome = Mutex<UncheckedBox<Result<[Result<T, Error>], Error>>?>(nil)
             let coordinator = NSFileCoordinator(filePresenter: nil)
             let intents = slice.map { NSFileAccessIntent.readingIntent(with: $0, options: []) }
             let done = DispatchSemaphore(value: 0)
@@ -1412,9 +1355,7 @@ enum CoordinatedRead {
                     restore()
                     value = .success(batch)
                 }
-                outcome.lock.lock()
-                outcome.value = value
-                outcome.lock.unlock()
+                outcome.withLock { $0 = UncheckedBox(value) }
                 done.signal()
             }
             var cancelled = false
@@ -1431,9 +1372,7 @@ enum CoordinatedRead {
                 for _ in slice { results.append(.failure(CancellationError())) }
                 continue
             }
-            outcome.lock.lock()
-            let batchResult = outcome.value
-            outcome.lock.unlock()
+            let batchResult = outcome.withLock { $0?.value }
             switch batchResult {
             case .success(let batch):
                 results.append(contentsOf: batch)
@@ -1778,15 +1717,14 @@ public enum SaveImportPick {
 
 /// Keeps every picked URL readable from the scan until the commit (or the summary closes);
 /// files inside a picked folder are covered by the folder's access.
-public final class SecurityScopedAccess: @unchecked Sendable {
-    private let lock = NSLock()
-    private var started: [URL]
+public final class SecurityScopedAccess: Sendable {
+    private let started: Mutex<[URL]>
 
     /// Picked URLs whose access couldn't be started and that can't be read without it (a pick
     /// inside the app's own folder needs no access, so it isn't counted).
     public let refused: [URL]
     /// The picks as they're read: each one, or what it points at if it's an alias (logged).
-    public private(set) var readURLs: [URL] = []
+    public let readURLs: [URL]
 
     /// `start`: tests stand in for starting a URL's access.
     public init(
@@ -1796,21 +1734,20 @@ public final class SecurityScopedAccess: @unchecked Sendable {
     ) {
         var started: [URL] = []
         var refused: [URL] = []
+        var readURLs: [URL] = []
         for url in urls {
             let granted = start(url)
             let readable = fileManager.isReadableFile(atPath: url.path)
             readURLs.append(SaveImportPick.resolved(url, granted: granted, fileManager: fileManager))
             if granted { started.append(url) } else if !readable { refused.append(url) }
         }
-        self.started = started
+        self.started = Mutex(started)
         self.refused = refused
+        self.readURLs = readURLs
     }
 
     public func stop() {
-        lock.lock()
-        let urls = started
-        started = []
-        lock.unlock()
+        let urls = started.withLock { list in defer { list = [] }; return list }
         for url in urls { url.stopAccessingSecurityScopedResource() }
         FolderSnapshot.removeAll()
     }

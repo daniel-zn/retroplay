@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import Foundation
+import Synchronization
 
 /// What the Play screen drives. One implementation (`NativeEmulatorCore`) serves every
 /// system; the per-system differences live in the registered `NativeEmulatorDriver`.
@@ -81,17 +82,14 @@ public final class NativeEmulatorCore: EmulatorCore, @unchecked Sendable {
     }
 
     /// Published after a successful load (read from any thread).
-    private let capabilityLock = NSLock()
-    private var _supportsSaveState = false
+    private let _supportsSaveState = Atomic<Bool>(false)
 
     public init(systemID: SystemID) {
         self.systemID = systemID
     }
 
     public var supportsSaveState: Bool {
-        capabilityLock.lock()
-        defer { capabilityLock.unlock() }
-        return _supportsSaveState
+        _supportsSaveState.load(ordering: .acquiring)
     }
 
     public func loadROM(at url: URL, saves: SavePaths) async throws {
@@ -125,7 +123,7 @@ public final class NativeEmulatorCore: EmulatorCore, @unchecked Sendable {
             loadedSession = session
             return driver.supportsSaveStates
         }
-        capabilityLock.withLock { _supportsSaveState = saveStates }
+        _supportsSaveState.store(saveStates, ordering: .releasing)
     }
 
     public func start() {

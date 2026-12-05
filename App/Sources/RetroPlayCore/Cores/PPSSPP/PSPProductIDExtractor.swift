@@ -35,23 +35,26 @@ public enum PSPProductIDExtractor: Sendable {
     private static func extractFromPBP(at url: URL) -> PSPProductIDExtraction {
         guard let handle = try? FileHandle(forReadingFrom: url) else { return .notFound }
         defer { try? handle.close() }
-        guard let header = try? handle.read(upToCount: 40), header.count == 40 else { return .notFound }
-        guard header.prefix(4) == Data([0x00, 0x50, 0x42, 0x50]) else { return .notFound }
+        guard let sfo = readPBPSection(handle: handle, index: 0, minSize: 21, maxSize: 1_000_000),
+              let id = PSPParamSFO.discID(from: sfo)
+        else { return .notFound }
+        return .found(id)
+    }
 
-        let sfoOffset = Int(header.u32LE(at: 8))
-        let icon0Offset = Int(header.u32LE(at: 12))
-        guard sfoOffset > 0, icon0Offset > sfoOffset else { return .notFound }
-        let sfoSize = icon0Offset - sfoOffset
-        guard sfoSize > 20, sfoSize < 1_000_000 else { return .notFound }
-
-        do {
-            try handle.seek(toOffset: UInt64(sfoOffset))
-            guard let sfo = try handle.read(upToCount: sfoSize), sfo.count == sfoSize else { return .notFound }
-            guard let id = PSPParamSFO.discID(from: sfo) else { return .notFound }
-            return .found(id)
-        } catch {
-            return .notFound
-        }
+    /// Reads section `index` (0 = PARAM.SFO, 1 = ICON0.PNG) out of an open PBP file.
+    static func readPBPSection(handle: FileHandle, index: Int, minSize: Int, maxSize: Int) -> Data? {
+        guard (try? handle.seek(toOffset: 0)) != nil,
+              let header = try? handle.read(upToCount: 40), header.count == 40,
+              header.prefix(4) == Data([0x00, 0x50, 0x42, 0x50])
+        else { return nil }
+        let start = Int(header.u32LE(at: 8 + index * 4))
+        let end = Int(header.u32LE(at: 12 + index * 4))
+        let size = end - start
+        guard start > 0, size >= minSize, size < maxSize,
+              (try? handle.seek(toOffset: UInt64(start))) != nil,
+              let slice = try? handle.read(upToCount: size), slice.count == size
+        else { return nil }
+        return slice
     }
 
     // MARK: - ISO9660 (plain, or in a CSO's compressed blocks)
@@ -66,7 +69,7 @@ public enum PSPProductIDExtractor: Sendable {
         return .found(id)
     }
 
-    private static func readISOFile(named wanted: String, from image: DiscImage) -> Data? {
+    static func readISOFile(named wanted: String, from image: DiscImage, maxSize: Int = 2_000_000) -> Data? {
         let sector = 2048
         guard let pvd = image.read(at: UInt64(16 * sector), count: sector), pvd.count >= 190,
               pvd.prefix(6) == Data([1, 0x43, 0x44, 0x30, 0x30, 0x31])
@@ -75,7 +78,7 @@ public enum PSPProductIDExtractor: Sendable {
         let lba = root.u32LE(at: 2)
         let size = Int(root.u32LE(at: 10))
         guard lba > 0 else { return nil }
-        return walkISODirectory(image: image, lba: lba, size: size, wanted: wanted.uppercased(), remainingDepth: 4)
+        return walkISODirectory(image: image, lba: lba, size: size, wanted: wanted.uppercased(), maxSize: maxSize, remainingDepth: 4)
     }
 
     /// Upper bound for one ISO9660 directory extent read into memory.
@@ -86,6 +89,7 @@ public enum PSPProductIDExtractor: Sendable {
         lba: UInt32,
         size: Int,
         wanted: String,
+        maxSize: Int,
         remainingDepth: Int
     ) -> Data? {
         // Sizes come from the disc image; a malformed record must not drive a huge allocation.
@@ -116,10 +120,10 @@ public enum PSPProductIDExtractor: Sendable {
             if flags & 0x02 != 0 {
                 if name == "PSP_GAME" || name == "PSP",
                    let found = walkISODirectory(image: image, lba: childLBA, size: childSize,
-                                                wanted: wanted, remainingDepth: remainingDepth - 1) {
+                                                wanted: wanted, maxSize: maxSize, remainingDepth: remainingDepth - 1) {
                     return found
                 }
-            } else if name == wanted, childSize > 0, childSize < 2_000_000 {
+            } else if name == wanted, childSize > 0, childSize < maxSize {
                 return image.read(at: UInt64(childLBA) * 2048, count: childSize)
             }
             index += recLen
@@ -211,7 +215,7 @@ struct DiscImage {
     }
 }
 
-private extension Data {
+extension Data {
     func u32LE(at offset: Int) -> UInt32 {
         guard offset + 4 <= count else { return 0 }
         return UInt32(self[startIndex + offset])

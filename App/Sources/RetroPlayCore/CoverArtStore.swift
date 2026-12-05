@@ -170,36 +170,47 @@ public struct CoverArtStore {
 }
 
 enum CoverArtJPEG {
-    static func jpegData(from image: CGImage, quality: CGFloat = 0.82) -> Data? {
+    static func encode(_ image: CGImage, type: CFString, options: CFDictionary? = nil) -> Data? {
         let data = NSMutableData()
-        guard let dest = CGImageDestinationCreateWithData(
-            data,
-            "public.jpeg" as CFString,
-            1,
-            nil
-        ) else {
-            return nil
-        }
-        let opts: [CFString: Any] = [kCGImageDestinationLossyCompressionQuality: quality]
-        CGImageDestinationAddImage(dest, image, opts as CFDictionary)
-        guard CGImageDestinationFinalize(dest) else { return nil }
-        return data as Data
+        guard let dest = CGImageDestinationCreateWithData(data, type, 1, nil) else { return nil }
+        CGImageDestinationAddImage(dest, image, options)
+        return CGImageDestinationFinalize(dest) ? (data as Data) : nil
+    }
+
+    static func jpegData(from image: CGImage, quality: CGFloat = 0.82) -> Data? {
+        encode(image, type: "public.jpeg" as CFString, options: [kCGImageDestinationLossyCompressionQuality: quality] as CFDictionary)
     }
 
     static func jpegData(fromImageFile payload: Data, maxPixels: Int? = nil) -> Data? {
         guard let source = CGImageSourceCreateWithData(payload as CFData, nil) else { return nil }
-        let image: CGImage?
-        if let maxPixels {
+        let image: CGImage? = if let maxPixels {
             // Decodes straight to the smaller size; box art scans can be 2000+ px.
-            let options: [CFString: Any] = [
+            CGImageSourceCreateThumbnailAtIndex(source, 0, [
                 kCGImageSourceCreateThumbnailFromImageAlways: true,
                 kCGImageSourceThumbnailMaxPixelSize: maxPixels,
                 kCGImageSourceCreateThumbnailWithTransform: true,
-            ]
-            image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+            ] as CFDictionary)
         } else {
-            image = CGImageSourceCreateImageAtIndex(source, 0, nil)
+            CGImageSourceCreateImageAtIndex(source, 0, nil)
         }
         return image.flatMap { jpegData(from: $0) }
+    }
+}
+
+/// Encodes extracted pixel buffers to PNG without touching the network.
+enum CoverArtPNG {
+    static func encodeRGBA(width: Int, height: Int, pixels: [UInt8]) -> Data? {
+        guard width > 0, height > 0, pixels.count == width * height * 4 else { return nil }
+        var pixels = pixels
+        return pixels.withUnsafeMutableBytes { raw -> Data? in
+            guard let base = raw.baseAddress,
+                  let context = CGContext(
+                      data: base, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+                      space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                  ),
+                  let image = context.makeImage()
+            else { return nil }
+            return CoverArtJPEG.encode(image, type: "public.png" as CFString)
+        }
     }
 }
