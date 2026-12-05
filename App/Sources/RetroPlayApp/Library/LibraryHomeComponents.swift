@@ -21,6 +21,34 @@ enum LibraryActivity {
     }
 }
 
+// MARK: - Sort
+
+/// The sorted library, worked out again only when the games, the filter, the order or the
+/// play dates change: the root view is evaluated again for every cover that downloads, and
+/// sorting 2,000 games by name each time took milliseconds of the main thread.
+@MainActor
+final class LibrarySortCache {
+    private struct Key {
+        let games: [LibraryGame]
+        let system: SystemID?
+        let sort: LibrarySort
+        let lastPlayed: [UUID: Date]
+    }
+    private var key: Key?
+    private var result: [LibraryGame] = []
+
+    func sorted(_ games: [LibraryGame], system: SystemID?, sort: LibrarySort, lastPlayed: [UUID: Date]) -> [LibraryGame] {
+        if let key, key.system == system, key.sort == sort, key.games == games, key.lastPlayed == lastPlayed {
+            return result
+        }
+        key = Key(games: games, system: system, sort: sort, lastPlayed: lastPlayed)
+        result = Perf.measure("LibrarySort") {
+            sort.sorted(system.map { system in games.filter { $0.systemID == system } } ?? games, lastPlayed: lastPlayed)
+        }
+        return result
+    }
+}
+
 // MARK: - Layout
 
 /// How the library shows its games (Settings → Library Layout). Search always uses the grid.

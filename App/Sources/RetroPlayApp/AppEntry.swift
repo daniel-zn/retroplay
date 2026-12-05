@@ -60,6 +60,7 @@ public struct RetroPlayRootView: View {
     @AppStorage(LibraryLayout.storageKey) private var layoutRaw = LibraryLayout.grid.rawValue
     /// Newest save state per game (Play auto-saves on exit), refreshed after each session.
     @State private var lastPlayed: [UUID: Date] = [:]
+    @State private var sortCache = LibrarySortCache()
 
     public init() {
         #if DEBUG
@@ -99,7 +100,7 @@ public struct RetroPlayRootView: View {
     }
 
     private var filteredGames: [LibraryGame] {
-        Perf.measure("LibrarySort") { sort.sorted(store.games(matching: systemTab.systemID), lastPlayed: lastPlayed) }
+        sortCache.sorted(store.games, system: systemTab.systemID, sort: sort, lastPlayed: lastPlayed)
     }
 
     /// The filters the filter menu and L1 / R1 offer: All, the systems that have games, and
