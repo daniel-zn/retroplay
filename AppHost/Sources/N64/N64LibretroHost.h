@@ -27,6 +27,13 @@ void N64Host_Reset(N64HostHandle* h);
 /// came since the last call (the core repeated its frame): the screen keeps what it shows.
 const uint8_t* N64Host_Frame(N64HostHandle* h, int* outW, int* outH);
 
+/// Size of the newest frame when one is ready since the last read, else false.
+bool N64Host_PendingFrameSize(N64HostHandle* h, int* outW, int* outH);
+
+/// Copies the newest frame as tightly packed RGBA8 into `outRGBA`, flipping HW readback directly
+/// into the caller's buffer without an intermediate RGBA copy. Returns bytes written, or 0.
+size_t N64Host_CopyRGBA(N64HostHandle* h, uint8_t* outRGBA, size_t outCapacity, int* outW, int* outH);
+
 /// Drain interleaved stereo Int16 audio. Returns frames written.
 int N64Host_ReadAudio(N64HostHandle* h, int16_t* out, int maxFrames);
 double N64Host_FrameRate(N64HostHandle* h);

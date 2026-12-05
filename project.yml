@@ -145,7 +145,7 @@ targets:
       base:
         GENERATE_INFOPLIST_FILE: YES
         SWIFT_OBJC_BRIDGING_HEADER: App/Tests/RetroPlayHostTests/RetroPlayHostTests-Bridging-Header.h
-        HEADER_SEARCH_PATHS: "$(inherited) $(SRCROOT)/AppHost/Sources"
+        HEADER_SEARCH_PATHS: "$(inherited) $(SRCROOT)/AppHost/Sources $(SRCROOT)/App/Vendor/Output/mupen-headers"
 
   RetroPlayUITests:
     type: bundle.ui-testing

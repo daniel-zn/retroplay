@@ -65,10 +65,13 @@ public final class N64NativeDriver: NativeEmulatorDriver {
         guard let handle else { return false }
         var w: Int32 = 0
         var h: Int32 = 0
-        guard let src = N64Host_Frame(handle, &w, &h), w > 0, h > 0 else { return false }
-        let dst = frame.prepare(width: Int(w), height: Int(h))
-        memcpy(dst, src, Int(w) * Int(h) * 4)
-        return true
+        guard N64Host_PendingFrameSize(handle, &w, &h), w > 0, h > 0 else { return false }
+        let width = Int(w), height = Int(h)
+        let dst = frame.prepare(width: width, height: height)
+        var copiedW: Int32 = 0
+        var copiedH: Int32 = 0
+        let n = N64Host_CopyRGBA(handle, dst, width * height * 4, &copiedW, &copiedH)
+        return n > 0 && copiedW == w && copiedH == h
     }
 
     public func flushSaveData() {

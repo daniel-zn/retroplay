@@ -11,6 +11,9 @@
 #include <map>
 #include <string>
 #include <vector>
+#if defined(__ARM_NEON) || defined(__aarch64__)
+#include <arm_neon.h>
+#endif
 
 namespace retroplay {
 
@@ -54,26 +57,110 @@ inline void convertFrame(std::vector<uint8_t> &rgba, const void *data, int w, in
                          enum retro_pixel_format format) {
     rgba.resize((size_t)w * (size_t)h * 4);
     const uint8_t *src = (const uint8_t *)data;
-    for (int y = 0; y < h; y++) {
-        uint8_t *dst = rgba.data() + (size_t)y * (size_t)w * 4;
-        const uint8_t *row = src + (size_t)y * pitch;
-        for (int x = 0; x < w; x++, dst += 4) {
-            if (format == RETRO_PIXEL_FORMAT_XRGB8888) {
-                const uint32_t px = ((const uint32_t *)row)[x];
-                dst[0] = (px >> 16) & 0xff;
-                dst[1] = (px >> 8) & 0xff;
-                dst[2] = px & 0xff;
-            } else {
-                const uint16_t px = ((const uint16_t *)row)[x];
-                const bool rgb565 = format == RETRO_PIXEL_FORMAT_RGB565;
-                const uint8_t r = (px >> (rgb565 ? 11 : 10)) & 0x1f, b = px & 0x1f;
-                const uint8_t g = rgb565 ? (px >> 5) & 0x3f : (px >> 5) & 0x1f;
-                dst[0] = (uint8_t)((r << 3) | (r >> 2));
-                dst[1] = rgb565 ? (uint8_t)((g << 2) | (g >> 4)) : (uint8_t)((g << 3) | (g >> 2));
-                dst[2] = (uint8_t)((b << 3) | (b >> 2));
+    switch (format) {
+    case RETRO_PIXEL_FORMAT_XRGB8888: {
+#if defined(__ARM_NEON) || defined(__aarch64__)
+        const uint8x16_t alpha = vdupq_n_u8(0xff);
+#endif
+        for (int y = 0; y < h; y++) {
+            uint8_t *dst = rgba.data() + (size_t)y * (size_t)w * 4;
+            const uint8_t *row = src + (size_t)y * pitch;
+            int x = 0;
+#if defined(__ARM_NEON) || defined(__aarch64__)
+            for (; x + 16 <= w; x += 16, dst += 64) {
+                const uint8x16x4_t in = vld4q_u8(row + (size_t)x * 4);
+                uint8x16x4_t out;
+                out.val[0] = in.val[2];
+                out.val[1] = in.val[1];
+                out.val[2] = in.val[0];
+                out.val[3] = alpha;
+                vst4q_u8(dst, out);
             }
-            dst[3] = 0xff;
+#endif
+            const uint32_t *row32 = (const uint32_t *)row;
+            for (; x < w; x++, dst += 4) {
+                const uint32_t px = row32[x];
+                dst[0] = (uint8_t)((px >> 16) & 0xff);
+                dst[1] = (uint8_t)((px >> 8) & 0xff);
+                dst[2] = (uint8_t)(px & 0xff);
+                dst[3] = 0xff;
+            }
         }
+        break;
+    }
+    case RETRO_PIXEL_FORMAT_RGB565: {
+#if defined(__ARM_NEON) || defined(__aarch64__)
+        const uint8x8_t mask5 = vdup_n_u8(0x1f);
+        const uint8x8_t mask6 = vdup_n_u8(0x3f);
+        const uint8x8_t alpha = vdup_n_u8(0xff);
+#endif
+        for (int y = 0; y < h; y++) {
+            uint8_t *dst = rgba.data() + (size_t)y * (size_t)w * 4;
+            const uint16_t *row16 = (const uint16_t *)(src + (size_t)y * pitch);
+            int x = 0;
+#if defined(__ARM_NEON) || defined(__aarch64__)
+            for (; x + 8 <= w; x += 8, dst += 32) {
+                const uint16x8_t v = vld1q_u16(row16 + x);
+                const uint8x8_t r5 = vmovn_u16(vshrq_n_u16(v, 11));
+                const uint8x8_t g6 = vand_u8(vmovn_u16(vshrq_n_u16(v, 5)), mask6);
+                const uint8x8_t b5 = vand_u8(vmovn_u16(v), mask5);
+                uint8x8x4_t out;
+                out.val[0] = vorr_u8(vshl_n_u8(r5, 3), vshr_n_u8(r5, 2));
+                out.val[1] = vorr_u8(vshl_n_u8(g6, 2), vshr_n_u8(g6, 4));
+                out.val[2] = vorr_u8(vshl_n_u8(b5, 3), vshr_n_u8(b5, 2));
+                out.val[3] = alpha;
+                vst4_u8(dst, out);
+            }
+#endif
+            for (; x < w; x++, dst += 4) {
+                const uint16_t px = row16[x];
+                const uint8_t r = (px >> 11) & 0x1f;
+                const uint8_t g = (px >> 5) & 0x3f;
+                const uint8_t b = px & 0x1f;
+                dst[0] = (uint8_t)((r << 3) | (r >> 2));
+                dst[1] = (uint8_t)((g << 2) | (g >> 4));
+                dst[2] = (uint8_t)((b << 3) | (b >> 2));
+                dst[3] = 0xff;
+            }
+        }
+        break;
+    }
+    default: { // RETRO_PIXEL_FORMAT_0RGB1555
+#if defined(__ARM_NEON) || defined(__aarch64__)
+        const uint8x8_t mask5 = vdup_n_u8(0x1f);
+        const uint8x8_t alpha = vdup_n_u8(0xff);
+#endif
+        for (int y = 0; y < h; y++) {
+            uint8_t *dst = rgba.data() + (size_t)y * (size_t)w * 4;
+            const uint16_t *row16 = (const uint16_t *)(src + (size_t)y * pitch);
+            int x = 0;
+#if defined(__ARM_NEON) || defined(__aarch64__)
+            for (; x + 8 <= w; x += 8, dst += 32) {
+                const uint16x8_t v = vld1q_u16(row16 + x);
+                const uint8x8_t r5 = vand_u8(vmovn_u16(vshrq_n_u16(v, 10)), mask5);
+                const uint8x8_t g5 = vand_u8(vmovn_u16(vshrq_n_u16(v, 5)), mask5);
+                const uint8x8_t b5 = vand_u8(vmovn_u16(v), mask5);
+                uint8x8x4_t out;
+                out.val[0] = vorr_u8(vshl_n_u8(r5, 3), vshr_n_u8(r5, 2));
+                out.val[1] = vorr_u8(vshl_n_u8(g5, 3), vshr_n_u8(g5, 2));
+                out.val[2] = vorr_u8(vshl_n_u8(b5, 3), vshr_n_u8(b5, 2));
+                out.val[3] = alpha;
+                vst4_u8(dst, out);
+            }
+#endif
+            for (; x < w; x++, dst += 4) {
+                const uint16_t px = row16[x];
+                const uint8_t r = (px >> 10) & 0x1f;
+                const uint8_t g = (px >> 5) & 0x1f;
+                const uint8_t b = px & 0x1f;
+                dst[0] = (uint8_t)((r << 3) | (r >> 2));
+                dst[1] = (uint8_t)((g << 3) | (g >> 2));
+                dst[2] = (uint8_t)((b << 3) | (b >> 2));
+                dst[3] = 0xff;
+            }
+        }
+        break;
+    }
     }
 }
 
