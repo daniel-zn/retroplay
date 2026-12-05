@@ -189,7 +189,7 @@ final class AudioRenderState: @unchecked Sendable {
     private var primed = false
 
     func requestReprime() {
-        needsReprime.store(true, ordering: .release)
+        needsReprime.store(true, ordering: .releasing)
     }
 
     init(ring: AudioRingBuffer, outputRate: Double) {
@@ -211,7 +211,7 @@ final class AudioRenderState: @unchecked Sendable {
             fill(left, right, from: 0, to: frameCount)
             return true
         }
-        if needsReprime.exchange(false, ordering: .acquire) {
+        if needsReprime.exchange(false, ordering: .acquiring) {
             primed = false
             fraction = 0
         }
