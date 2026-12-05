@@ -211,7 +211,7 @@ final class InvariantsPass2Tests: XCTestCase {
         let shorter = LibraryGame(displayName: "Short", systemID: .psp, relativePath: "Short.iso", pspProductID: "ULUS10041")
         let longer = LibraryGame(displayName: "Long", systemID: .psp, relativePath: "Long.iso", pspProductID: "ULUS1004101")
 
-        let slot = paths.pspSavedataDirectory.appendingPathComponent("ULUS1004101DATA00", isDirectory: true)
+        let slot = paths.pspSavedataDirectory.appendingPathComponent("ULUS1004101", isDirectory: true)
         try fm.createDirectory(at: slot, withIntermediateDirectories: true)
         try Data("sfo".utf8).write(to: slot.appendingPathComponent("PARAM.SFO"))
 
