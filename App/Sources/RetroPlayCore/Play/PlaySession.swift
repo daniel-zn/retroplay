@@ -177,7 +177,7 @@ public final class PlaySession {
             environment.releaseInput()
             core?.pause()
             inGameSaveDate = InGameSave.lastSaved(for: game, paths: paths)
-        } else if environment.isAppActive() {
+        } else if environment.isAppActive(), !didLeave, !leaving {
             core?.resume()
         }
     }
@@ -200,12 +200,23 @@ public final class PlaySession {
     }
 
     public func quickSave() async {
-        guard let core, core.supportsSaveState, !busy else { return }
+        guard let core, core.supportsSaveState, !busy, !leaving, !didLeave, !autoResumePending else { return }
         busy = true
-        defer { busy = false }
+        // Pause before checking runtime error so no frame runs between the check and the save.
+        core.pause()
+        defer {
+            busy = false
+            if !menuOpen, !didLeave, !leaving, environment.isAppActive(), self.core === core {
+                core.resume()
+            }
+        }
+        // A core stopped on a runtime error would save (and later resume) the broken state.
+        guard await !core.hadRuntimeError(), self.core === core, !didLeave else { return }
         do {
             try await writeQuickSave(core)
-            setMenuOpen(false)
+            if !didLeave, !leaving {
+                setMenuOpen(false)
+            }
             showToast("State saved")
         } catch {
             showToast("Save failed: \(error.localizedDescription)")
@@ -278,7 +289,7 @@ public final class PlaySession {
         case .failure(let error):
             saveImportMessage = error.localizedDescription
         case .success(let urls):
-            guard let picked = urls.first, !importingSave else { return }
+            guard let picked = urls.first, !importingSave, !didLeave, !leaving else { return }
             // Logged (access, alias, readable); an alias is read where it points. The access
             // stays until the import has finished or failed.
             let access = environment.openPick(picked)
@@ -296,10 +307,15 @@ public final class PlaySession {
                     planned = .failure(error)
                 }
                 importingSave = false
+                guard !didLeave, !leaving else {
+                    access.stop()
+                    return
+                }
                 switch planned {
                 case .success(let plan):
                     let pending = PendingSaveImport(url: url, access: access, plan: plan)
                     if plan.replacesExisting {
+                        cancelPendingImport()
                         pendingImport = pending
                     } else {
                         commitSaveImport(pending, overwrite: false)
@@ -325,16 +341,17 @@ public final class PlaySession {
     }
 
     private func performSaveImport(_ pending: PendingSaveImport, overwrite: Bool) async {
-        guard !importingSave else { return }
+        defer { pending.access.stop() }
+        guard !importingSave, !didLeave, !leaving else { return }
         importingSave = true
-        defer {
-            importingSave = false
-            pending.access.stop()
-        }
+        defer { importingSave = false }
         guard await BatterySaveReload.waitForSaveIdle(isSaveBusy: { self.busy }, sleep: sleepNanoseconds) else {
             saveImportMessage = BatterySaveReload.saveIdleTimeoutNotice
             return
         }
+        guard !didLeave, !leaving else { return }
+        let endBackgroundTime = environment.beginBackgroundTask("RetroPlay.SaveImport")
+        defer { endBackgroundTime() }
         // Stop the game first: its teardown flush would otherwise overwrite the imported file.
         if let running = core {
             // Keep the session: if the save cannot be written, change nothing.
@@ -342,25 +359,30 @@ public final class PlaySession {
                 // Held across the await below too: a background save must not start a second
                 // write of the same staging file meanwhile (invariant T4).
                 busy = true
+                // Pause before checking runtime error so no frame runs between the check and the save.
+                running.pause()
                 // A core stopped on a runtime error would save (and later resume) the broken state.
-                if await !running.hadRuntimeError() {
-                    running.pause()
+                if await !running.hadRuntimeError(), self.core === running, !didLeave {
                     do {
                         try await writeQuickSave(running)
                     } catch {
                         busy = false
+                        if !menuOpen, !didLeave, !leaving, environment.isAppActive(), self.core === running {
+                            running.resume()
+                        }
                         saveImportMessage = "Couldn't save your progress before importing, so nothing was changed. \(error.localizedDescription)"
                         return
                     }
                 }
                 busy = false
             }
-            guard !didLeave, core === running else { return }
+            guard !didLeave, !leaving, core === running else { return }
             sessionToken = sessionToken.bumped()
             environment.attachVideo(nil)
             core = nil
             await running.stopAndWait()
         }
+        guard !didLeave, !leaving else { return }
         var imported = false
         do {
             // Off the main actor: a coordinated read of a file in iCloud Drive or on a share
@@ -415,9 +437,10 @@ public final class PlaySession {
                 busy = false
                 endBackgroundTime()
             }
+            // Pause before checking runtime error so no frame runs between the check and the save.
+            core.pause()
             // A core stopped on a runtime error would save (and later resume) the broken state.
             if await !core.hadRuntimeError() {
-                core.pause()
                 do {
                     try await writeQuickSave(core)
                 } catch {
@@ -431,6 +454,7 @@ public final class PlaySession {
     }
 
     private func shutdown() {
+        cancelPendingImport()
         environment.routeInput(nil)
         environment.releaseInput()
         environment.attachVideo(nil)
@@ -442,7 +466,7 @@ public final class PlaySession {
         guard let core else { return }
         switch newPhase {
         case .active:
-            if !menuOpen { core.resume() }
+            if !menuOpen, !didLeave, !leaving { core.resume() }
         case .inactive:
             // Control Center, a call banner: pause only; the player is usually coming back.
             environment.releaseInput()
