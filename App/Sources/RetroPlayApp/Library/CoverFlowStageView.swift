@@ -66,7 +66,8 @@ final class CoverFlowScene {
         didSet {
             guard input != oldValue else { return }
             if input?.size != oldValue?.size || input?.stage != oldValue?.stage
-                || input?.artRevision != oldValue?.artRevision || input?.dark != oldValue?.dark {
+                || input?.artRevision != oldValue?.artRevision || input?.dark != oldValue?.dark
+                || input?.missing != oldValue?.missing {
                 clear()
             }
             placeCamera()

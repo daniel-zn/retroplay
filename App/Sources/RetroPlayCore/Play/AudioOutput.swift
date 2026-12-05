@@ -44,7 +44,8 @@ public final class AudioOutput: @unchecked Sendable {
     }
 
     public func setSourceRate(_ rate: Double) {
-        state.sourceRateBits.store(max(0, rate).bitPattern, ordering: .relaxed)
+        let valid = rate.isFinite && rate > 0 ? rate : 0
+        state.sourceRateBits.store(valid.bitPattern, ordering: .relaxed)
     }
 
     public func setMuted(_ muted: Bool) {
@@ -63,8 +64,10 @@ public final class AudioOutput: @unchecked Sendable {
         if category != appliedCategory || !engineRunning {
             let session = AVAudioSession.sharedInstance()
             if category != appliedCategory {
-                try? session.setCategory(category, mode: .default, options: [.mixWithOthers])
-                appliedCategory = category
+                do {
+                    try session.setCategory(category, mode: .default, options: [.mixWithOthers])
+                    appliedCategory = category
+                } catch {}
             }
             try? session.setPreferredIOBufferDuration(0.01)
             try? session.setActive(true)
@@ -90,6 +93,7 @@ public final class AudioOutput: @unchecked Sendable {
         // Output is stopped now, so the reset cannot race the render thread. Dropping the
         // queued audio keeps a blip of pre-pause sound from playing on resume.
         ring.reset()
+        state.requestReprime()
     }
 
     public func stop() {
@@ -179,9 +183,14 @@ final class AudioRenderState: @unchecked Sendable {
     let outputRate: Double
     let sourceRateBits = Atomic<UInt64>(0)
     let muted = Atomic<Bool>(false)
+    private let needsReprime = Atomic<Bool>(false)
 
     private var fraction: Double = 0
     private var primed = false
+
+    func requestReprime() {
+        needsReprime.store(true, ordering: .release)
+    }
 
     init(ring: AudioRingBuffer, outputRate: Double) {
         self.ring = ring
@@ -192,15 +201,25 @@ final class AudioRenderState: @unchecked Sendable {
     func render(frameCount: Int, left: UnsafeMutablePointer<Float>, right: UnsafeMutablePointer<Float>) -> Bool {
         let sourceRate = Double(bitPattern: sourceRateBits.load(ordering: .relaxed))
         var available = ring.availableFrames
-        guard sourceRate > 0, !muted.load(ordering: .relaxed) else {
+        guard sourceRate.isFinite, sourceRate > 0,
+              outputRate.isFinite, outputRate > 0,
+              !muted.load(ordering: .relaxed)
+        else {
             ring.consume(available)
             primed = false
+            fraction = 0
             fill(left, right, from: 0, to: frameCount)
             return true
         }
+        if needsReprime.exchange(false, ordering: .acquire) {
+            primed = false
+            fraction = 0
+        }
 
         // Aim for ~50 ms queued: enough to absorb frame-timer jitter, low enough to feel instant.
-        let target = max(256, Int(sourceRate * 0.05))
+        // Cap at half the ring so priming always stays reachable even at high sample rates.
+        let maxTarget = max(256, ring.capacity / 2)
+        let target = max(256, Int(min(Double(maxTarget), sourceRate * 0.05)))
         if !primed {
             guard available >= target else {
                 fill(left, right, from: 0, to: frameCount)
@@ -233,10 +252,16 @@ final class AudioRenderState: @unchecked Sendable {
             left[index] = (al + (Float(b.left) - al) * t) * scale
             right[index] = (ar + (Float(b.right) - ar) * t) * scale
             fraction += step
+            index += 1
+            if !fraction.isFinite || fraction >= Double(available - consumed) {
+                consumed = available
+                primed = false
+                fraction = 0
+                break
+            }
             let whole = Int(fraction)
             consumed += whole
             fraction -= Double(whole)
-            index += 1
         }
         ring.consume(min(consumed, available))
         if index < frameCount {

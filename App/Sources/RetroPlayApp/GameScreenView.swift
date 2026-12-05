@@ -36,6 +36,8 @@ final class GameScreenUIView: UIView, DisplayLinkTarget {
             if store !== oldValue {
                 seen = 0
                 layer.contents = nil
+                topHalf.contents = nil
+                bottomHalf.contents = nil
                 oldValue?.removeDisplay(self)
                 reportDisplaySize()
             }
@@ -258,7 +260,7 @@ extension AmbientScreenUIView {
         surface.lock(options: .readOnly, seed: nil)
         defer { surface.unlock(options: .readOnly, seed: nil) }
         let width = surface.width, height = surface.height, rowBytes = surface.bytesPerRow
-        guard width > 0, height > 0 else { return }
+        guard width > 0, height > 0, surface.bytesPerElement >= 4, rowBytes >= width * 4 else { return }
         let src = surface.baseAddress.assumingMemoryBound(to: UInt8.self)
         let dst = out.assumingMemoryBound(to: UInt8.self)
         let outRow = context.bytesPerRow

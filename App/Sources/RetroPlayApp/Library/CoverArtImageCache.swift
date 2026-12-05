@@ -165,6 +165,7 @@ final class CoverArtImageCache: ObservableObject {
     func remove(gameID: UUID) {
         generation += 1
         cache.removeObject(forKey: gameID.uuidString as NSString)
+        boxArt.remove(gameID)
         missing.remove(gameID)
     }
 
@@ -178,6 +179,7 @@ final class CoverArtImageCache: ObservableObject {
         generation += 1
         ahead.removeAll()
         cache.removeAllObjects()
+        boxArt.removeAll()
         missing.removeAll()
     }
 }

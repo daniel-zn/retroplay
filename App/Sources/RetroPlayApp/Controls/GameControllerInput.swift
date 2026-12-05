@@ -22,7 +22,7 @@ final class GameControllerInput {
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
     @ObservationIgnored private var gamepadState = PhysicalPadState.neutral
     @ObservationIgnored private var keyboardState = PhysicalPadState.neutral
-    @ObservationIgnored private var keyboardRoles: PadRole = []
+    @ObservationIgnored private var keyboardRoleKeys: Set<GCKeyCode> = []
     @ObservationIgnored private var keyboardRight: Set<GCKeyCode> = []
     /// Home was down on the previous gamepad event; the menu fires on the press edge only.
     @ObservationIgnored private var homeHeld = false
@@ -58,6 +58,8 @@ final class GameControllerInput {
         }
         GCKeyboard.coalesced?.keyboardInput?.keyChangedHandler = nil
         homeHeld = false
+        keyboardRoleKeys = []
+        keyboardRight = []
         gamepadState = .neutral
         keyboardState = .neutral
         publish()
@@ -82,6 +84,7 @@ final class GameControllerInput {
         // valueChangedHandler fires for every stick and trigger change, so a held Home
         // would toggle the menu many times; only released -> pressed opens it.
         // Home is RetroPlay's pause button; without this iOS keeps it for its own overlay.
+        current.handlerQueue = .main
         gamepad.buttonHome?.preferredSystemGestureState = .alwaysReceive
         homeHeld = gamepad.buttonHome?.isPressed ?? false
         gamepad.valueChangedHandler = { [weak self] gamepad, _ in
@@ -128,13 +131,14 @@ final class GameControllerInput {
     // MARK: Keyboard
 
     private func refreshKeyboard() {
-        keyboardRoles = []
+        keyboardRoleKeys = []
         keyboardRight = []
         keyboardState = .neutral
-        guard let input = GCKeyboard.coalesced?.keyboardInput else {
+        guard let keyboard = GCKeyboard.coalesced, let input = keyboard.keyboardInput else {
             publish()
             return
         }
+        keyboard.handlerQueue = .main
         input.keyChangedHandler = { [weak self] _, _, key, pressed in
             MainActor.assumeIsolated {
                 self?.handleKey(key, pressed: pressed)
@@ -158,19 +162,23 @@ final class GameControllerInput {
             if pressed { onMenu?() }
             return
         }
-        if let role = Self.keyRoles[key] {
-            if pressed { keyboardRoles.insert(role) } else { keyboardRoles.remove(role) }
+        if Self.keyRoles[key] != nil {
+            if pressed { keyboardRoleKeys.insert(key) } else { keyboardRoleKeys.remove(key) }
         } else if Self.rightStickKeys.contains(key) {
             if pressed { keyboardRight.insert(key) } else { keyboardRight.remove(key) }
         } else {
             return
         }
-        var state = PhysicalPadState(roles: keyboardRoles)
+        var roles: PadRole = []
+        for held in keyboardRoleKeys {
+            if let role = Self.keyRoles[held] { roles.insert(role) }
+        }
+        var state = PhysicalPadState(roles: roles)
         state.rightStickX = (keyboardRight.contains(.keyL) ? 1 : 0) - (keyboardRight.contains(.keyJ) ? 1 : 0)
         state.rightStickY = (keyboardRight.contains(.keyI) ? 1 : 0) - (keyboardRight.contains(.keyK) ? 1 : 0)
         // Arrows double as the analog stick on PSP/N64 so keyboard players can move.
-        state.leftStickX = (keyboardRoles.contains(.right) ? 1 : 0) - (keyboardRoles.contains(.left) ? 1 : 0)
-        state.leftStickY = (keyboardRoles.contains(.up) ? 1 : 0) - (keyboardRoles.contains(.down) ? 1 : 0)
+        state.leftStickX = (roles.contains(.right) ? 1 : 0) - (roles.contains(.left) ? 1 : 0)
+        state.leftStickY = (roles.contains(.up) ? 1 : 0) - (roles.contains(.down) ? 1 : 0)
         keyboardState = state
         publish()
     }
