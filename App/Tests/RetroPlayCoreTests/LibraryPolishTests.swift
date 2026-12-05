@@ -25,6 +25,7 @@ final class LibraryPolishTests: XCTestCase {
 
     // MARK: - Base names across systems (2)
 
+    /// Importing a ROM whose base name matches another system's game suffixes the file so saves do not collide.
     func testImportAvoidsBaseNameUsedByAnotherSystem() throws {
         let store = LibraryStore(fileManager: fm, documentsDirectoryURL: root)
         let gba = try XCTUnwrap(store.importFiles(from: [inboxFile("Game.gba", "gba")]).first)
@@ -45,12 +46,14 @@ final class LibraryPolishTests: XCTestCase {
         )
     }
 
+    /// Importing a single ROM preserves its original filename when no base-name collision exists.
     func testSingleGameKeepsItsOriginalFileName() throws {
         let store = LibraryStore(fileManager: fm, documentsDirectoryURL: root)
         let game = try XCTUnwrap(store.importFiles(from: [inboxFile("Zelda.gba")]).first)
         XCTAssertEqual(game.relativePath, "Zelda.gba")
     }
 
+    /// Removing a game preserves SRAM and states if another library row still shares its base name.
     func testCleanupKeepsSavesSharedWithAnotherRowsBaseName() throws {
         // Rows imported by older builds can already share a base name.
         let paths = SavePaths(fileManager: fm, documentsURL: root)
@@ -75,6 +78,7 @@ final class LibraryPolishTests: XCTestCase {
 
     // MARK: - Missing ROM delete (3)
 
+    /// Removing a library row whose ROM file is already missing still cleans up its SRAM and quick saves.
     func testRemoveWithMissingROMStillCleansArtifacts() throws {
         let store = LibraryStore(fileManager: fm, documentsDirectoryURL: root)
         let game = try XCTUnwrap(store.importFiles(from: [inboxFile("Gone.gba")]).first)
@@ -92,6 +96,7 @@ final class LibraryPolishTests: XCTestCase {
         XCTAssertFalse(fm.fileExists(atPath: quick.path))
     }
 
+    /// Reconciling flags rows whose ROM disappeared without deleting their saves.
     func testScanFlagsRowWhoseROMIsGoneWithoutDeletingSaves() async throws {
         let store = LibraryStore(fileManager: fm, documentsDirectoryURL: root)
         let game = try XCTUnwrap(store.importFiles(from: [inboxFile("Gone.gba")]).first)
@@ -106,6 +111,7 @@ final class LibraryPolishTests: XCTestCase {
         XCTAssertTrue(fm.fileExists(atPath: sram.path))
     }
 
+    /// Reconciling adds ROMs dropped directly into Games, renaming on base-name collisions and ignoring non-ROMs.
     func testScanAddsROMDroppedIntoGamesFolder() async throws {
         let store = LibraryStore(fileManager: fm, documentsDirectoryURL: root)
         _ = try store.importFiles(from: [inboxFile("Game.gba")])
@@ -126,6 +132,7 @@ final class LibraryPolishTests: XCTestCase {
 
     // MARK: - PSP SAVEDATA ownership (4)
 
+    /// PSP cleanup deletes exact and suffixed SAVEDATA folders for the removed title only.
     func testPSPCleanupRemovesSuffixedSaveFoldersOnly() throws {
         let paths = SavePaths(fileManager: fm, documentsURL: root)
         try paths.ensureDirectories(fileManager: fm)
@@ -151,6 +158,7 @@ final class LibraryPolishTests: XCTestCase {
         }
     }
 
+    /// PSP cleanup retains SAVEDATA when another library row shares the same product ID.
     func testPSPCleanupKeepsSavedataWhenAnotherRowSharesProductID() throws {
         let paths = SavePaths(fileManager: fm, documentsURL: root)
         try paths.ensureDirectories(fileManager: fm)
@@ -166,6 +174,7 @@ final class LibraryPolishTests: XCTestCase {
         XCTAssertTrue(fm.fileExists(atPath: folder.path))
     }
 
+    /// PSP save folder validator accepts suffixed and hyphenated IDs and rejects spaces or unrelated prefixes.
     func testPSPSaveFolderOwnership() {
         XCTAssertTrue(SaveGameImporter.isValidPSPSaveFolderName("ULUS10041DATA00"))
         XCTAssertTrue(SaveGameImporter.isValidPSPSaveFolderName("UCUS98648PROFILE00"))
@@ -178,6 +187,7 @@ final class LibraryPolishTests: XCTestCase {
         XCTAssertFalse(SaveGameImporter.pspSaveFolder("ULUS10042DATA00", belongsTo: "ULUS10041"))
     }
 
+    /// PSP save import accepts a suffixed folder for the matching game and rejects it for another product ID.
     func testPSPImportAcceptsSuffixedSaveFolderForMatchingGame() throws {
         let paths = SavePaths(fileManager: fm, documentsURL: root)
         try paths.ensureDirectories(fileManager: fm)
@@ -197,12 +207,13 @@ final class LibraryPolishTests: XCTestCase {
 
     // MARK: - Malformed ISO directory sizes (5)
 
+    /// Oversized ISO 9660 directory records are safely rejected by both ID and cover extractors.
     func testISOWithOversizedDirectoryIsRejected() throws {
-        let sfo = Self.paramSFO(discID: "ULUS-10041")
+        let sfo = DiscImageFixtures.makeParamSFO(discID: "ULUS-10041")
         let good = root.appendingPathComponent("good.iso")
-        try Self.makeISO(pspGameDirectorySize: 2048, sfo: sfo).write(to: good)
+        try DiscImageFixtures.makeISO(sfo: sfo, pspGameDirectorySize: 2048, sectors: 24).write(to: good)
         let bad = root.appendingPathComponent("bad.iso")
-        try Self.makeISO(pspGameDirectorySize: 0xFFFF_0000, sfo: sfo).write(to: bad)
+        try DiscImageFixtures.makeISO(sfo: sfo, pspGameDirectorySize: 0xFFFF_0000, sectors: 24).write(to: bad)
 
         XCTAssertEqual(PSPProductIDExtractor.extract(from: good), .found("ULUS10041"))
         XCTAssertEqual(PSPProductIDExtractor.extract(from: bad), .notFound)
@@ -211,6 +222,7 @@ final class LibraryPolishTests: XCTestCase {
 
     // MARK: - App data leaves Documents (9)
 
+    /// Legacy library.json, Covers, and Cache migrate out of Documents into Application Support while leaving Games and Saves in place.
     func testLegacyLibraryCoversAndCacheMoveOutOfDocuments() throws {
         let documents = root.appendingPathComponent("Documents", isDirectory: true)
         let support = root.appendingPathComponent("Support", isDirectory: true)
@@ -242,6 +254,7 @@ final class LibraryPolishTests: XCTestCase {
         XCTAssertTrue(covers.hasCover(forGameID: game.id))
     }
 
+    /// Migration leaves an existing Application Support library.json untouched.
     func testMigrationDoesNotOverwriteExistingSupportLibrary() throws {
         let documents = root.appendingPathComponent("Documents", isDirectory: true)
         let support = root.appendingPathComponent("Support", isDirectory: true)
@@ -259,6 +272,7 @@ final class LibraryPolishTests: XCTestCase {
 
     // MARK: - Duplicates and corrupt library (10)
 
+    /// Re-importing an identical ROM (same path or renamed copy) is skipped as a duplicate.
     func testReimportingSameFileIsSkippedAsDuplicate() throws {
         let store = LibraryStore(fileManager: fm, documentsDirectoryURL: root)
         let source = try inboxFile("Zelda.gba", "same-bytes")
@@ -278,6 +292,7 @@ final class LibraryPolishTests: XCTestCase {
         XCTAssertEqual(files, ["Zelda.gba"])
     }
 
+    /// Importing a different ROM with the same filename adds it under a unique suffix.
     func testSameNameDifferentContentIsNotADuplicate() throws {
         let store = LibraryStore(fileManager: fm, documentsDirectoryURL: root)
         _ = try store.importFiles(from: [inboxFile("Zelda.gba", "version-one")])
@@ -286,6 +301,7 @@ final class LibraryPolishTests: XCTestCase {
         XCTAssertTrue(second.duplicates.isEmpty)
     }
 
+    /// A corrupt library.json surfaces a load failure and is backed up before the next write overwrites it.
     func testCorruptLibraryIsBackedUpBeforeNextSave() throws {
         let paths = SavePaths(fileManager: fm, documentsURL: root)
         try fm.createDirectory(at: paths.supportURL, withIntermediateDirectories: true)
@@ -301,63 +317,5 @@ final class LibraryPolishTests: XCTestCase {
 
         XCTAssertEqual(try Data(contentsOf: backup), corrupt)
         XCTAssertNotEqual(try Data(contentsOf: paths.libraryFileURL), corrupt)
-    }
-
-    // MARK: - Fixtures
-
-    /// PVD → root (sector 20) → PSP_GAME (sector 21, size under test) → PARAM.SFO (sector 22).
-    private static func makeISO(pspGameDirectorySize: UInt32, sfo: Data) -> Data {
-        let sector = 2048
-        var iso = Data(repeating: 0, count: sector * 24)
-        let pvd = 16 * sector
-        iso[pvd] = 1
-        iso.replaceSubrange((pvd + 1)..<(pvd + 6), with: Data("CD001".utf8))
-        iso.replaceSubrange((pvd + 156 + 2)..<(pvd + 156 + 6), with: u32LE(20))
-        iso.replaceSubrange((pvd + 156 + 10)..<(pvd + 156 + 14), with: u32LE(UInt32(sector)))
-
-        let pspGame = directoryRecord(name: "PSP_GAME", lba: 21, size: pspGameDirectorySize, isDir: true)
-        iso.replaceSubrange((20 * sector)..<(20 * sector + pspGame.count), with: pspGame)
-        let param = directoryRecord(name: "PARAM.SFO;1", lba: 22, size: UInt32(sfo.count), isDir: false)
-        iso.replaceSubrange((21 * sector)..<(21 * sector + param.count), with: param)
-        iso.replaceSubrange((22 * sector)..<(22 * sector + sfo.count), with: sfo)
-        return iso
-    }
-
-    private static func directoryRecord(name: String, lba: UInt32, size: UInt32, isDir: Bool) -> Data {
-        let nameBytes = Data(name.utf8)
-        var rec = Data(repeating: 0, count: 33)
-        rec.replaceSubrange(2..<6, with: u32LE(lba))
-        rec.replaceSubrange(10..<14, with: u32LE(size))
-        rec[25] = isDir ? 0x02 : 0x00
-        rec[32] = UInt8(nameBytes.count)
-        rec.append(nameBytes)
-        if rec.count % 2 == 1 { rec.append(0) }
-        rec[0] = UInt8(rec.count)
-        return rec
-    }
-
-    private static func paramSFO(discID: String) -> Data {
-        let key = Data("DISC_ID\0".utf8)
-        let value = Data((discID + "\0").utf8)
-        let keyTableOffset = 20 + 16
-        let dataTableOffset = keyTableOffset + key.count
-        var data = Data()
-        data.append(u32LE(0x46535000))
-        data.append(u32LE(0x00000101))
-        data.append(u32LE(UInt32(keyTableOffset)))
-        data.append(u32LE(UInt32(dataTableOffset)))
-        data.append(u32LE(1))
-        data.append(Data([0, 0, 4, 0]))
-        data.append(u32LE(UInt32(value.count)))
-        data.append(u32LE(UInt32(value.count)))
-        data.append(u32LE(0))
-        data.append(key)
-        data.append(value)
-        return data
-    }
-
-    private static func u32LE(_ value: UInt32) -> Data {
-        var le = value.littleEndian
-        return Data(bytes: &le, count: 4)
     }
 }
