@@ -121,6 +121,7 @@ public final class LibraryStore: ObservableObject {
         libraryLoadFailureMessage = nil
         guard fileManager.fileExists(atPath: libraryFileURL.path) else {
             games = []
+            unreadableRows = []
             return
         }
         do {
@@ -133,11 +134,15 @@ public final class LibraryStore: ObservableObject {
             var loaded: [LibraryGame] = []
             unreadableRows = []
             for row in rows {
-                let rowData = try JSONSerialization.data(withJSONObject: row)
-                if let game = try? decoder.decode(LibraryGame.self, from: rowData) {
+                if row is [String: Any],
+                   let rowData = try? JSONSerialization.data(withJSONObject: row),
+                   let game = try? decoder.decode(LibraryGame.self, from: rowData) {
                     loaded.append(game)
                 } else {
-                    unreadableRows.append(rowData)
+                    // Wrap each unreadable row in a 1-element array so JSONSerialization handles
+                    // primitive JSON values (string, number, bool, null) without raising
+                    // NSInvalidArgumentException.
+                    unreadableRows.append(try JSONSerialization.data(withJSONObject: [row]))
                 }
             }
             if !unreadableRows.isEmpty {
@@ -151,6 +156,7 @@ public final class LibraryStore: ObservableObject {
             if renamed || identified { try? save() }
         } catch {
             games = []
+            unreadableRows = []
             libraryLoadFailureMessage = error.localizedDescription
             backUpCorruptLibrary()
         }
@@ -232,7 +238,11 @@ public final class LibraryStore: ObservableObject {
         try ensureDirectories()
         var data = try encoder.encode(games)
         if !unreadableRows.isEmpty, var rows = try JSONSerialization.jsonObject(with: data) as? [Any] {
-            rows += try unreadableRows.map { try JSONSerialization.jsonObject(with: $0) }
+            for wrapped in unreadableRows {
+                if let box = try JSONSerialization.jsonObject(with: wrapped) as? [Any], let row = box.first {
+                    rows.append(row)
+                }
+            }
             data = try JSONSerialization.data(withJSONObject: rows, options: [.prettyPrinted, .sortedKeys])
         }
         try data.write(to: libraryFileURL, options: [.atomic])
