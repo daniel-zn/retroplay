@@ -4,7 +4,7 @@ import Foundation
 /// When and how a title glitches: now and then, for a moment, a few of its letters are drawn
 /// "hacked" (sliced into three bands, one slid sideways, with lime and violet copies split off
 /// around it) and the whole line smears sideways in lime and violet, then it's plain again
-/// for several seconds. The look of the decode in the Mercurius apps, as an occasional flicker
+/// for several seconds, as an occasional flicker
 /// on RetroPlay's titles only (body text never glitches). Pure timing, from a seed: the title's
 /// text (so titles on screen together keep out of step) mixed with a fresh random number each
 /// time it appears (so it never flickers the same way twice), and tests can check it; the app's

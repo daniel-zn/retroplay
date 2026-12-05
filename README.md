@@ -54,8 +54,8 @@ Ninja.
 3. Generate the Xcode project with `xcodegen generate` and open `RetroPlay.xcodeproj`.
 
 `App/` is a Swift package (`RetroPlayCore` and `RetroPlayApp`) with the tests; `AppHost/` holds the
-app target and the native bridges to each core. More detail: [`SPEC.md`](SPEC.md),
-[`docs/`](docs) (controls and play runtime), and [`App/Vendor/XCODE.md`](App/Vendor/XCODE.md).
+app target and the native bridges to each core. More detail: [`docs/`](docs) (play runtime, saves,
+and invariants) and [`App/Vendor/XCODE.md`](App/Vendor/XCODE.md).
 
 ## Contributing
 

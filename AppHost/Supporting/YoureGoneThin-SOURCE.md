@@ -8,7 +8,7 @@ italic (`YoureGoneThin-Italic.otf`, PostScript `YoureGoneThin-Italic`), made the
 the original italic.
 
 - Built by `Design/Fonts/youre-gone-thin/build.py` in this repository, which also holds the
-  original files, the validation and the rebuild instructions (`README.md` there). Its
+  original files and rebuild instructions (`README.md` there). Its
   `build.sh` writes these files in place, and the same sources always build the same bytes.
 - Sources: `Youre Gone.otf` (SHA-256 `1e1a01c9760372d50ba233822df234fe982552feb861aff585edcfb070f7066d`)
   and `Youre Gone It.otf` (SHA-256 `dbba476d8173dc8e975a53810d29d80884c6dd36e210bc2d293f39170dcf5060`)
