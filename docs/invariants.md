@@ -25,7 +25,7 @@ before the fix and prints the counterexample.
 
 | ID | Invariant | Status | Evidence |
 |---|---|---|---|
-| S1 | The newest finished quick save is what the menu shows first and what auto-resume loads, at every crash point. | **fixed** | Before the fix, a crash while the core wrote `quick.pending.state` left a partial file that hid the newer slot 0, because pending was preferred by mtime. Now the core writes `quick.writing.state`, which is renamed to `quick.pending.state` only when finished, then rotated in (`SaveStateStore.swift:53-120`). Model: `save_state_rotation.py` I1, I2. Tests: `SaveStateHistoryTests.testPartialWriteNeverShadowsCommittedSave`, `testInterruptedCommitListsPendingFirstAndKeepsSlotZero`. |
+| S1 | The newest finished quick save is what the menu shows first and what auto-resume loads, at every crash point. | **fixed** | Before the fix, a crash while the core wrote `quick.pending.state` left a partial file that hid the newer slot 0, because pending was preferred by mtime. Now the core writes `quick.writing.state`, which is renamed to `quick.pending.state` only when finished, then rotated in (`SaveStateStore.swift:53-120`). `FreshBoot.isPending` also counts a leftover `quick.pending.state`. Model: `save_state_rotation.py` I1, I2. Tests: `SaveStateHistoryTests.testPartialWriteNeverShadowsCommittedSave`, `testInterruptedCommitListsPendingFirstAndKeepsSlotZero`, `SaveStateMachinePropertyTests.testQuickSavesSurviveAnyCrashImportAndRelaunch`. |
 | S2 | A save is lost only by rotating out of `quick-4`. | **fixed** | A crash mid-rotation is finished by the next save, which rotates the leftover pending file in first (`stagingSaveURL`). Model I3. Test: `testNextSavePromotesPendingLeftByInterruptedCommit`. |
 | S3 | List entries have unique IDs. | **fixed** | A pending entry and slot 0 are both slot 0, so `Entry.id` is now the URL. |
 | S4 | A failed write never hides or removes a committed slot. | **fixed** | `discardPendingQuickSave` removes only `quick.writing.state`. Test: `testDiscardAfterFailedSaveKeepsCommittedSlots`. |
@@ -39,14 +39,14 @@ before the fix and prints the counterexample.
 | T1 | Only the emulation thread calls into a core. | **proved** | `EmulationThread.swift:14`: one FIFO thread; every core call goes through `run`/`sync`. |
 | T2 | A game's teardown finishes before the next game loads. | **proved** | `evictResident` runs first on the same FIFO thread before each load. |
 | T3 | Every continuation is resumed exactly once. | **proved** | Each `withCheckedContinuation` site resumes on all paths. `SaveStateLoader`'s `CancellationError` catch is unreachable. |
-| T4 | At most one quick-save write is in flight, and only while `busy` is held. | **fixed** | Import and Quit set `busy` after awaiting `hadRuntimeError()`, so the two could interleave. Now they claim `busy` before the await (`PlayView.swift:798, 932`, `leave()`), and `writeQuickSave` asserts `busy`. Model: `play_save_writers.py`. Needs a UI check (below). |
-| T5 | No save is written while auto-resume is still pending. | **proved** | Every writer checks `!autoResumePending` in the same main-actor step that sets `busy`. |
+| T4 | At most one quick-save write is in flight, and only while `busy` is held. | **fixed** | Import and Quit set `busy` after awaiting `hadRuntimeError()`, so the two could interleave. Now they claim `busy` before the await (`PlaySession.swift:209, 370, 444, 499`), and `writeQuickSave` asserts `busy`. Model: `play_save_writers.py`. Test: `PlaySessionStateMachinePropertyTests.testPlaySessionStateMachineHoldsAllInvariants`. |
+| T5 | No save is written while auto-resume is still pending. | **proved** | Every writer checks `!autoResumePending` in the same main-actor step that sets `busy` (`PlaySession.swift:208, 367, 441, 497`). Test: `PlaySessionStateMachinePropertyTests.testN64NeverOverwritesSlotZeroBeforeAutoResumeLands`. |
 | T6 | Ticks run only while started and not paused; calls after stop do nothing; a double stop is safe. | **proved** | Guarded flags on the emulation thread. |
 | T7 | Background-task begin and end calls are balanced. | **proved** | Each `begin` has a `defer` end. The 1 s expiry backstop is **assumed** to be enough. |
 | T8 | Concurrent imports of the same file add it once. | **proved** | Names are reserved on the main actor before staging (`reservedFileNames`), and each staged file joins the duplicate check. |
 | L2 | Cancelling an import stops it. | **open** | A file whose copy already finished is still added (`LibraryStore.swift:537`). This may be intended (the copy is done); a fix would check `control` again after `.added`. It is a product decision. |
 | L3 | Import work runs inside its background task. | **open** | Picture reads run after the task's `defer` ends it. If iOS suspends the app right then, only the cover is lost. |
-| L4 | The Quit auto-save finishes when the app goes to the background. | **open** | The Quit save and teardown are not in a `BackgroundTask`. The fix is to wrap `leave()`'s save in one like the import path. |
+| L4 | The Quit auto-save finishes when the app goes to the background. | **fixed** | `PlaySession.leave()` now wraps its auto-save in `beginBackgroundTask("RetroPlay.QuitSave")` (`PlaySession.swift:445`) with a balanced `defer` end. Test: `PlaySessionStateMachinePropertyTests.testBackgroundAndQuitSavesAlwaysHoldBackgroundTask`. |
 | T9 | The leave dismiss happens before the battery-save flush. | **assumed** | `AppEntry` dismisses, then stops. A `stopAndWait` would make it certain. |
 | T10 | SwiftUI `scenePhase` matches `UIApplication.applicationState`; the file importer never fires `onDisappear`. | **assumed** | Platform behaviour. |
 
@@ -63,7 +63,7 @@ before the fix and prints the counterexample.
 | F7 | A crash mid cue import leaves nothing behind. | **open** | It can leave an orphan disc folder in Games/. It is harmless and is not listed. A launch sweep could remove it. |
 | F8 | A deleted game stays deleted. | **open** | A crash between `remove()` saving the library and deleting the files leaves the files, and the next scan adds the game back. |
 | F9 | A game keeps its saves when its file is renamed in Files. | **open** | The renamed file becomes a new row (new UUID), and deleting the old missing row deletes saves keyed by the old name. A fix needs a rename-detection design. |
-| F11 | Base names are unique across Games/. | **open** | A cue folder `Crash-1/Crash.cue` keeps the inner name `Crash`. `takenBaseNames` checks only top-level names. |
+| F11 | Base names are unique across Games/. | **fixed** | Cue imports now name the `.cue` sheet after its unique folder (`Crash-1/Crash-1.cue`) and match tracks only inside the same folder (`LibraryStore.swift:462`). Test: `LibraryStateMachinePropertyTests.testLibraryKeepsItsInvariantsOverAnyRunOfActions`. |
 | F12 | The duplicate check flags only true copies. | **open** | `isDuplicate` (`LibraryStore.swift:745`) matches on the same size and name, or the same size and the same first and last 64 KB. Counterexample: a ROM hack that changes only the middle of a 16 MB GBA ROM, or a different game with the same file name and size, is skipped as a duplicate. A cheap fix is to compare the whole file when it is small (cartridge ROMs), keeping the fingerprint for disc images. That is a product decision on cost. |
 | F13 | Kept saves are attached exactly once. | **open** | A crash between commit and attach orphans the KeptSaves entry. It is kept on disk, not lost. |
 | F14 | The cover origin is recorded with the cover. | **open** | The origin is written after the image. A crash between them re-fetches the cover. |
@@ -74,7 +74,7 @@ before the fix and prints the counterexample.
 
 | ID | Invariant | Status | Evidence |
 |---|---|---|---|
-| P1 | One unreadable library row never empties the library or is lost on the next save. | **fixed** | Rows now decode one by one. Unreadable ones are kept as raw JSON, written back on `save()` and backed up once (`LibraryStore.swift:53`). Test: `LibraryStoreLoadTests.testUnreadableRowKeepsOtherRowsAndSurvivesSave`. |
+| P1 | One unreadable library row never empties the library or is lost on the next save. | **fixed** | Rows now decode one by one. Unreadable rows (objects or JSON primitives) are kept wrapped as raw JSON, written back on `save()` and backed up once (`LibraryStore.swift:53, 145, 240`). Tests: `LibraryStoreLoadTests.testUnreadableRowKeepsOtherRowsAndSurvivesSave`, `InvariantsPropertyTests.testLibraryLoadSurvivesUnreadableRowsAndPreservesThemAcrossSave`. |
 | P2 | Older library formats still decode. | **proved** | `LibraryGame.init(from:)` uses `decodeIfPresent` for every field added later. |
 | P3 | Rows have unique UUIDs. | **proved** | Generated once and decoded unchanged. |
 
