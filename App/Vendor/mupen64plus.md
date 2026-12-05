@@ -28,6 +28,6 @@ build see `SOURCES.md` (`FOR_SIMULATOR=1`).
 ## Integration
 
 - libretro host: `AppHost/Sources/N64/N64LibretroHost.mm`; Swift driver
-  `AppHost/Sources/N64NativeDriver.swift`.
+  `AppHost/Sources/BridgeDriver.swift`.
 - The host answers core options with the core's declared defaults, pinned to the cached interpreter.
 - Save states use `retro_serialize`; battery saves (`SAVE_RAM`) go to `battery.srm`.

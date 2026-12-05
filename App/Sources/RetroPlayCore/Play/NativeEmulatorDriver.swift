@@ -34,10 +34,6 @@ public protocol NativeEmulatorDriver: AnyObject {
     func saveState(to url: URL) throws
     func loadState(from url: URL) throws
 
-    /// Hard reset of the running game, if supported.
-    var supportsReset: Bool { get }
-    func reset()
-
     /// Write battery/SRAM to disk if it changed. Called periodically and before teardown.
     func flushSaveData()
     /// The game is pausing (pause menu, backgrounding) or ending: persist caches worth
@@ -54,8 +50,6 @@ public protocol NativeEmulatorDriver: AnyObject {
 }
 
 public extension NativeEmulatorDriver {
-    var supportsReset: Bool { false }
-    func reset() {}
     func flushSaveData() {}
     func willSuspend() {}
     var hadRuntimeError: Bool { false }

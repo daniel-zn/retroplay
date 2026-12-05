@@ -12,8 +12,8 @@ Build the cores first (`App/Vendor/*.md`); `project.yml` expects them in `App/Ve
 | Framework | Driver |
 |---|---|
 | `mGBA.xcframework` | `MGBANativeDriver` |
-| `melonDS.xcframework` | `MelonDSNativeDriver` |
-| `mupen64plus.xcframework` (embedded framework) | `N64NativeDriver` |
+| `melonDS.xcframework` | `BridgeDriver.melonDS` |
+| `mupen64plus.xcframework` (embedded framework) | `BridgeDriver.n64` |
 | `PPSSPP.xcframework` | `PPSSPPNativeDriver` |
 
 The app target links the local `App/` Swift package (`RetroPlayCore`, `RetroPlayApp`) and uses the

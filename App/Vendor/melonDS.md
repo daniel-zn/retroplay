@@ -26,6 +26,6 @@ Requires Xcode, CMake and Ninja.
 ## Integration
 
 - C++ bridge: `AppHost/Sources/MelonDS/` (`MelonDSBridge.cpp`, `Platform_ios.cpp`); Swift driver
-  `AppHost/Sources/MelonDSNativeDriver.swift`.
+  `AppHost/Sources/BridgeDriver.swift`.
 - The bottom screen is the touchscreen; the RTC is set to local time on boot, reset and state load.
 - Save states use melonDS `Savestate`; loading one keeps the current battery save.
