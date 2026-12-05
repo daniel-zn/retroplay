@@ -1,24 +1,30 @@
-# RetroPlay: App Store listing (en-US)
+# RetroPlay: App Store listing (en-US), kept current for each version.
+# The shared App Store tool reads it: `asc.py docs/app-store/listing.toml check` (local), then `listing`,
+# `shots` or `profile` (Corpus guide app-store.md). Trademarks appear only as compatibility notes, never as
+# keywords (App Review guideline 2.3.7).
+#
+# Age rating 4+ (`agerating`: none apply): the app has no objectionable content, ads, chat, web browsing or
+# user accounts; games are the player's own imports.
+# App Privacy (set by hand in App Store Connect): Data Not Collected. Box art lookups send a game title to
+# the libretro thumbnail server; nothing is linked to the person or stored by the developer.
+# Screenshots: 6.9" iPhone (1320 x 2868), from the Simulator with free homebrew test games only
+# (docs/app-store/homebrew.md). To take them again, run
+# `mercurius-agent turn run sim-retroplay --device "iPhone 17 Pro Max" -- Scripts/app-store-screenshots.sh`
+# (fresh install with only the homebrew games, AppStoreScreenshotsUITests with the status bar at 9:41, into
+# build/app-store-screenshots/). Look at each shot, copy them to screenshots/, then run `shots`.
 
-The text App Store Connect shows (kept current for each version). `Scripts/asc.py listing` uploads it (fields below,
-between the `---` markers, exactly as written). Trademarks appear only as compatibility notes, never
-as keywords (App Review guideline 2.3.7).
-
-## Name
-RetroPlay Emulator
-
-## Subtitle (30 characters)
----
-Play the classics you own
----
-
-## Promotional text (170 characters)
----
-Your game library on your iPhone, in Cover Flow. Bring your saves from Files or a network share, play with touch controls built for each system or a controller.
----
-
-## Description
----
+bundle_id = "com.danielzn.retroplay"
+profile = "RetroPlay App Store"
+name = "RetroPlay Emulator"
+subtitle = "Play the classics you own"
+primary_category = "GAMES"
+price = "free"
+support_url = "https://danielzn.com/projects/retroplay/support/"
+marketing_url = "https://danielzn.com/projects/retroplay/"
+privacy_policy_url = "https://danielzn.com/projects/retroplay/privacy/"
+keywords = "emulator,retro,classic,console,games,arcade,8-bit,16-bit,handheld,controller,save states,homebrew"
+promotional_text = "Your game library on your iPhone, in Cover Flow. Bring your saves from Files or a network share, play with touch controls built for each system or a controller."
+description = """
 RetroPlay plays the classic games you own on your iPhone. Import your game files from Files and start playing: RetroPlay picks the right system for each one and keeps your library organised with box art.
 
 PLAYS
@@ -57,35 +63,7 @@ BRING YOUR OWN GAMES
 RetroPlay doesn't include, sell or link to any games, BIOS or firmware. Import only software you have the right to use.
 
 RetroPlay is open source under the GPL. Game Boy Advance, Nintendo 64, Nintendo DS, NES, SNES, PlayStation, PlayStation Portable, Genesis, Mega Drive and Atari 7800 are trademarks of their respective owners, used here only to describe compatibility. RetroPlay is not affiliated with or endorsed by Nintendo, Sony, Sega or Atari.
----
+"""
 
-## Keywords (100 characters, comma-separated)
----
-emulator,retro,classic,console,games,arcade,8-bit,16-bit,handheld,controller,save states,homebrew
----
-
-## URLs
-- Support: https://danielzn.com/projects/retroplay/support/
-- Marketing: https://danielzn.com/projects/retroplay/
-- Privacy policy: https://danielzn.com/projects/retroplay/privacy/
-
-## Category
-Games (primary).
-
-## Age rating
-4+: the app itself has no objectionable content, ads, chat, web browsing or user accounts. Games
-are the player's own imports.
-
-## App Privacy (set by hand in App Store Connect › App Privacy)
-Data Not Collected. (Box art lookups send a game title to the libretro thumbnail server; nothing is
-linked to the person or stored by the developer.)
-
-## Screenshots
-6.9" iPhone (1320 × 2868), from the Simulator with free homebrew test games only (no commercial
-games; which ones and where they come from: `docs/app-store/homebrew.md`): `docs/app-store/screenshots/`.
-To take them again, run
-`mercurius-agent turn run sim-retroplay --device "iPhone 17 Pro Max" -- Scripts/app-store-screenshots.sh`
-(it installs the app anew on the leased iPhone 17 Pro Max with only the homebrew games in its
-library, runs AppStoreScreenshotsUITests with the status bar at 9:41 and writes
-build/app-store-screenshots/). Look at each shot, copy them here, then upload them with
-`Scripts/asc.py screenshots build/app-store-screenshots` (it uploads every .png in the folder).
+[screenshots]
+APP_IPHONE_67 = "screenshots"
