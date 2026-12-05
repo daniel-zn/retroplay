@@ -107,6 +107,190 @@ final class PSPProductIDPropertyTests: XCTestCase {
         }
     }
 
+    /// PSPProductIDNormalizer accepts only ASCII IDs, rejects non-ASCII lookalikes (ß, ﬁ, Arabic digits, trailing newlines) and is idempotent (invariant D1).
+    func testNormalizerAcceptsOnlyASCIIAndIsIdempotent() {
+        let nonASCII = ["ß", "ﬁ", "١", "٢", "０", "Ａ", "Ü", "\u{200B}"]
+        forAll(count: 400) { g in
+            let candidate: String
+            switch g.int(0...4) {
+            case 0:
+                candidate = g.hostileString(0...24)
+            case 1:
+                // Valid ID with optional whitespace / hyphens / lowercase
+                var id = Self.discID(&g)
+                if g.bool(0.3) { id = "  " + id + (g.bool() ? "\n" : " ") }
+                candidate = id
+            case 2:
+                // Near-valid ID polluted with a non-ASCII character (e.g. UCUß10041, NPUH01١٢)
+                var chars = Array(Self.discID(&g))
+                let pos = g.int(0..<chars.count)
+                chars[pos] = Character(g.pick(nonASCII))
+                candidate = String(chars)
+            case 3:
+                // Valid ID followed by a newline and extra junk, or a lone trailing newline inside
+                candidate = Self.discID(&g) + "\n" + (g.bool() ? g.string(0...4, from: "A0") : "")
+            default:
+                // Prefix-only or over-long IDs
+                let base = g.pick(["UC", "UL", "NP", "EP", "EB", "HB", "NPUH", "NPEG", "NPHH", "XX"])
+                candidate = base + g.string(0...14, from: "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_ß١\n")
+            }
+
+            if let normalized = PSPProductIDNormalizer.normalize(candidate) {
+                XCTAssertTrue(
+                    normalized.allSatisfy { $0.isASCII && ($0.isUppercase || $0.isNumber) },
+                    "D1 violated: non-[A-Z0-9] normalized ID '\(normalized)' from '\(candidate.debugDescription)'"
+                )
+                XCTAssertTrue(SaveGameImporter.isValidPSPGameID(normalized), normalized)
+                XCTAssertEqual(PSPProductIDNormalizer.normalize(normalized), normalized, "D1: normalize must be idempotent")
+                let trimmed = candidate.trimmingCharacters(in: .whitespacesAndNewlines)
+                XCTAssertTrue(
+                    trimmed.allSatisfy(\.isASCII),
+                    "D1 violated: non-ASCII input '\(candidate.debugDescription)' normalized to '\(normalized)'"
+                )
+            }
+        }
+    }
+
+    /// Overlapping PSP product IDs (e.g. ULUS10041 vs ULUS1004101) agree on longest-matching-prefix ownership across pspSaveFolderOwner, PSPSavedataInventory and GameArtifactCleanup (invariant D3).
+    func testOverlappingPSPProductIDsAgreeAcrossOwnerInventoryAndCleanup() throws {
+        let fm = FileManager.default
+        try forAll(count: 60) { g in
+            let caseRoot = root.appendingPathComponent(UUID().uuidString, isDirectory: true)
+            try fm.createDirectory(at: caseRoot, withIntermediateDirectories: true)
+            defer { try? fm.removeItem(at: caseRoot) }
+            let paths = SavePaths(fileManager: fm, documentsURL: caseRoot)
+            try paths.ensureDirectories(fileManager: fm)
+
+            // Build a short 9-char ID, a longer 11-char ID extending it, and 1-2 unrelated IDs.
+            let prefix = g.pick(["UL", "UC", "NP"]) + g.pick(["US", "ES", "JS"])
+            let digits = g.string(5...5, from: "0123456789")
+            let shortID = prefix + digits
+            let longID = shortID + g.string(2...2, from: "0123456789")
+            var otherDigits = g.string(5...5, from: "0123456789")
+            if otherDigits == digits { otherDigits = "99999" }
+            let otherID = prefix + otherDigits
+
+            let ids = g.shuffled([shortID, longID, otherID])
+            var games: [LibraryGame] = []
+            for (idx, id) in ids.enumerated() {
+                let name = "Game\(idx)-\(id).iso"
+                try Data("ISO".utf8).write(to: paths.gamesDirectory.appendingPathComponent(name))
+                games.append(LibraryGame(displayName: "Game \(idx)", systemID: .psp, relativePath: name, pspProductID: id))
+            }
+
+            // Generate SAVEDATA folders covering short, long, other, and unowned folders.
+            var folderNames: Set<String> = [
+                shortID,
+                shortID + "DATA00",
+                shortID + "_SYS",
+                longID,
+                otherID + "01",
+                "UCUS99999DATA01",
+            ]
+            for _ in 0..<g.int(0...4) {
+                let base = g.pick([shortID, longID, otherID, "ULUS88888"])
+                let suffix = g.pick(["", "DATA00", "SAVE01", "-CFG", "_0"])
+                let name = base + suffix
+                if SaveGameImporter.isValidPSPSaveFolderName(name) {
+                    folderNames.insert(name)
+                }
+            }
+
+            for name in folderNames {
+                let dir = paths.pspSavedataDirectory.appendingPathComponent(name, isDirectory: true)
+                try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+                try Data("SFO".utf8).write(to: dir.appendingPathComponent("PARAM.SFO"))
+            }
+
+            let inventory = try PSPSavedataInventory.scan(games: games, paths: paths, fileManager: fm)
+            let ownedSet = Set(ids)
+            for slot in inventory.slots {
+                let expectedOwner = SaveGameImporter.pspSaveFolderOwner(slot.folderName, among: ownedSet)
+                if let expectedOwner {
+                    XCTAssertEqual(slot.productID, expectedOwner, "D3: inventory owner mismatch for \(slot.folderName)")
+                    XCTAssertFalse(inventory.unownedProductIDs.contains(slot.folderName))
+                } else {
+                    XCTAssertTrue(inventory.unownedProductIDs.contains(slot.folderName))
+                }
+            }
+            // Specifically: folder named `longID` must belong to `longID`, never `shortID`.
+            XCTAssertEqual(SaveGameImporter.pspSaveFolderOwner(longID, among: ownedSet), longID)
+
+            // Deleting the shortID game must delete ONLY folders owned by shortID, keeping longID's, otherID's, and unowned folders.
+            let shortGame = try XCTUnwrap(games.first { $0.pspProductID == shortID })
+            try GameArtifactCleanup.removeArtifacts(for: shortGame, paths: paths, otherGames: games, fileManager: fm)
+            for name in folderNames {
+                let exists = fm.fileExists(atPath: paths.pspSavedataDirectory.appendingPathComponent(name).path)
+                let owner = SaveGameImporter.pspSaveFolderOwner(name, among: ownedSet)
+                if owner == shortID {
+                    XCTAssertFalse(exists, "D3: shortID-owned folder \(name) should have been removed")
+                } else {
+                    XCTAssertTrue(exists, "D3: folder \(name) (owner \(owner ?? "none")) must survive deleting \(shortID)")
+                }
+            }
+        }
+    }
+
+    /// PSPParamSFO.discID and title return identical results on arbitrary non-zero-startIndex Data slices as on zero-based Data (invariant D9).
+    func testParamSFOParsesNonZeroStartIndexSlicesIdentically() {
+        forAll(count: 150) { g in
+            let sfo: Data
+            if g.bool(0.75) {
+                let rawID = Self.discID(&g)
+                let title = g.bool(0.7) ? g.string(1...18, from: "ABCDEF abcdef 0123456789:-'é漢字") : ""
+                sfo = Self.makeParamSFO(entries: [("DISC_ID", rawID), ("TITLE", title)])
+            } else {
+                // Corrupt / truncated / random bytes
+                sfo = Data(g.bytes(g.int(0...128)))
+            }
+            let prefixLen = g.int(1...97)
+            let suffixLen = g.int(0...41)
+            let padded = Data(g.bytes(prefixLen)) + sfo + Data(g.bytes(suffixLen))
+            let slice = padded[prefixLen..<(prefixLen + sfo.count)]
+            XCTAssertEqual(slice.startIndex, prefixLen)
+
+            XCTAssertEqual(PSPParamSFO.discID(from: slice), PSPParamSFO.discID(from: sfo), "D9: discID differs on slice")
+            XCTAssertEqual(PSPParamSFO.title(from: slice), PSPParamSFO.title(from: sfo), "D9: title differs on slice")
+        }
+    }
+
+    private static func makeParamSFO(entries: [(String, String)]) -> Data {
+        var keyTable = Data()
+        var dataTable = Data()
+        var keyOffsets: [UInt16] = []
+        var dataOffsets: [UInt32] = []
+        var dataLengths: [UInt32] = []
+        for (k, v) in entries {
+            keyOffsets.append(UInt16(keyTable.count))
+            keyTable.append(Data((k + "\0").utf8))
+            dataOffsets.append(UInt32(dataTable.count))
+            let vData = Data((v + "\0").utf8)
+            dataLengths.append(UInt32(vData.count))
+            dataTable.append(vData)
+        }
+        let headerSize = 20
+        let indexTableSize = entries.count * 16
+        let keyTableOffset = headerSize + indexTableSize
+        let dataTableOffset = keyTableOffset + keyTable.count
+
+        var out = Data()
+        out.append(u32LE(0x46535000))
+        out.append(u32LE(0x00000101))
+        out.append(u32LE(UInt32(keyTableOffset)))
+        out.append(u32LE(UInt32(dataTableOffset)))
+        out.append(u32LE(UInt32(entries.count)))
+        for i in 0..<entries.count {
+            out.append(withUnsafeBytes(of: keyOffsets[i].littleEndian) { Data($0) })
+            out.append(withUnsafeBytes(of: UInt16(4).littleEndian) { Data($0) })
+            out.append(u32LE(dataLengths[i]))
+            out.append(u32LE(dataLengths[i]))
+            out.append(u32LE(dataOffsets[i]))
+        }
+        out.append(keyTable)
+        out.append(dataTable)
+        return out
+    }
+
     // MARK: - Generators
 
     /// A PSP disc ID as PARAM.SFO may hold it: ULUS10238, sometimes lowercase or with a hyphen.
