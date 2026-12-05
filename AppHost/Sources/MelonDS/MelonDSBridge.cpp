@@ -14,6 +14,9 @@
 #include <memory>
 #include <string>
 #include <vector>
+#if defined(__ARM_NEON) || defined(__aarch64__)
+#include <arm_neon.h>
+#endif
 
 using namespace melonDS;
 
@@ -52,15 +55,23 @@ void MelonDS_OnNDSSaveWritten(void* userdata, const uint8_t* savedata, uint32_t 
     h->saveDirty = true;
 }
 
-static bool readFile(const char* path, std::vector<u8>& out) {
-    std::ifstream in(path, std::ios::binary | std::ios::ate);
-    if (!in) return false;
-    const auto len = in.tellg();
-    if (len <= 0) return false;
-    out.resize((size_t)len);
-    in.seekg(0);
-    in.read(reinterpret_cast<char*>(out.data()), len);
-    return (bool)in;
+/// Reads a file directly into an uninitialized buffer (one allocation, no zero-fill or copy).
+static bool readFileUnique(const char* path, std::unique_ptr<u8[]>& out, size_t& outSize) {
+    out.reset();
+    outSize = 0;
+    FILE* f = std::fopen(path, "rb");
+    if (!f) return false;
+    if (std::fseek(f, 0, SEEK_END) != 0) { std::fclose(f); return false; }
+    const long len = std::ftell(f);
+    if (len <= 0 || std::fseek(f, 0, SEEK_SET) != 0) { std::fclose(f); return false; }
+    std::unique_ptr<u8[]> buf(new (std::nothrow) u8[(size_t)len]);
+    if (!buf) { std::fclose(f); return false; }
+    const size_t n = std::fread(buf.get(), 1, (size_t)len, f);
+    std::fclose(f);
+    if (n != (size_t)len) return false;
+    out = std::move(buf);
+    outSize = (size_t)len;
+    return true;
 }
 
 // Like melonDS Qt's setDateTime: the RTC otherwise starts at 2000-01-01.
@@ -84,10 +95,9 @@ static void bootCart(MelonDSHandle* h) {
 
 bool MelonDS_LoadROM(MelonDSHandle* h, const char* path, const char* savePath) {
     if (!h || !h->nds || !path) return false;
-    std::vector<u8> rom;
-    if (!readFile(path, rom)) return false;
-    auto romBuf = std::make_unique<u8[]>(rom.size());
-    std::memcpy(romBuf.get(), rom.data(), rom.size());
+    std::unique_ptr<u8[]> romBuf;
+    size_t romSize = 0;
+    if (!readFileUnique(path, romBuf, romSize)) return false;
 
     h->romPath = path;
     h->savePath = savePath ? savePath : "";
@@ -95,16 +105,16 @@ bool MelonDS_LoadROM(MelonDSHandle* h, const char* path, const char* savePath) {
     h->saveDirty = false;
 
     NDSCart::NDSCartArgs cartArgs {};
-    std::vector<u8> existing;
-    if (!h->savePath.empty() && readFile(h->savePath.c_str(), existing)) {
-        cartArgs.SRAM = std::make_unique<u8[]>(existing.size());
-        std::memcpy(cartArgs.SRAM.get(), existing.data(), existing.size());
-        cartArgs.SRAMLength = (u32)existing.size();
-        h->save = existing;
+    std::unique_ptr<u8[]> existing;
+    size_t existingSize = 0;
+    if (!h->savePath.empty() && readFileUnique(h->savePath.c_str(), existing, existingSize)) {
+        h->save.assign(existing.get(), existing.get() + existingSize);
+        cartArgs.SRAM = std::move(existing);
+        cartArgs.SRAMLength = (u32)existingSize;
     }
 
     // Cart userdata = handle, so Platform::WriteNDSSave reaches MelonDS_OnNDSSaveWritten.
-    auto cart = NDSCart::ParseROM(std::move(romBuf), (u32)rom.size(), h, std::move(cartArgs));
+    auto cart = NDSCart::ParseROM(std::move(romBuf), (u32)romSize, h, std::move(cartArgs));
     if (!cart) return false;
     h->nds->SetNDSCart(std::move(cart));
     bootCart(h);
@@ -135,7 +145,21 @@ void MelonDS_Reset(MelonDSHandle* h) {
 
 static void convertFramebuffer(const u32* src, uint8_t* dst, int pixels) {
     // SoftRenderer ExpandColor writes BGRA (A in high byte). Emit RGBA8.
-    for (int i = 0; i < pixels; i++) {
+    int i = 0;
+#if defined(__ARM_NEON) || defined(__aarch64__)
+    const uint8_t* srcBytes = reinterpret_cast<const uint8_t*>(src);
+    const uint8x16_t alpha = vdupq_n_u8(0xFF);
+    for (; i + 16 <= pixels; i += 16) {
+        const uint8x16x4_t in = vld4q_u8(srcBytes + (size_t)i * 4);
+        uint8x16x4_t out;
+        out.val[0] = in.val[2];
+        out.val[1] = in.val[1];
+        out.val[2] = in.val[0];
+        out.val[3] = alpha;
+        vst4q_u8(dst + (size_t)i * 4, out);
+    }
+#endif
+    for (; i < pixels; i++) {
         u32 p = src[i];
         dst[i * 4 + 0] = (uint8_t)((p >> 16) & 0xFF); // R
         dst[i * 4 + 1] = (uint8_t)((p >> 8) & 0xFF);  // G
@@ -194,8 +218,9 @@ bool MelonDS_SaveState(MelonDSHandle* h, const char* path) {
 
 bool MelonDS_LoadState(MelonDSHandle* h, const char* path) {
     if (!h || !h->nds || !path) return false;
-    std::vector<u8> data;
-    if (!readFile(path, data)) return false;
+    std::unique_ptr<u8[]> data;
+    size_t dataSize = 0;
+    if (!readFileUnique(path, data, dataSize)) return false;
 
     // Keep a snapshot so a bad file can't leave the game half-restored.
     auto backup = std::make_unique<Savestate>(Savestate::DEFAULT_SIZE);
@@ -219,7 +244,7 @@ bool MelonDS_LoadState(MelonDSHandle* h, const char* path) {
         h->saveDirty = mirrorDirty;
     };
 
-    Savestate state(data.data(), (u32)data.size(), false);
+    Savestate state(data.get(), (u32)dataSize, false);
     if (!h->nds->DoSavestate(&state) || state.Error) {
         Savestate restore(backup->Buffer(), backup->Length(), false);
         h->nds->DoSavestate(&restore);

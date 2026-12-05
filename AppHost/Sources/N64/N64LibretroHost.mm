@@ -186,8 +186,8 @@ static void video_refresh(const void *data, unsigned width, unsigned height, siz
     gHost->newFrame = true;
 }
 
-/// Read the whole FBO back (GLideN64 renders at the 640x480 screen size), flipped upright.
-static void readBackHWFrame(N64HostHandle *host) {
+/// Read the whole FBO back (GLideN64 renders at the 640x480 screen size), flipped upright into `dst`.
+static void readBackHWFrameInto(N64HostHandle *host, uint8_t *dst) {
     [EAGLContext setCurrentContext:host->context];
     glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)host->fbo);
     const int w = host->fbW;
@@ -196,15 +196,19 @@ static void readBackHWFrame(N64HostHandle *host) {
     host->readback.resize(stride * (size_t)h);
     glPixelStorei(GL_PACK_ALIGNMENT, 1);
     glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, host->readback.data());
-    host->rgba.resize(host->readback.size());
     // GL rows are bottom-up.
     for (int y = 0; y < h; y++) {
-        memcpy(host->rgba.data() + (size_t)(h - 1 - y) * stride,
+        memcpy(dst + (size_t)(h - 1 - y) * stride,
                host->readback.data() + (size_t)y * stride,
                stride);
     }
     host->frameW = w;
     host->frameH = h;
+}
+
+static void readBackHWFrame(N64HostHandle *host) {
+    host->rgba.resize((size_t)host->fbW * (size_t)host->fbH * 4);
+    readBackHWFrameInto(host, host->rgba.data());
 }
 
 static void ensureDirs(N64HostHandle *h) {
@@ -585,6 +589,45 @@ const uint8_t* N64Host_Frame(N64HostHandle* h, int* outW, int* outH) {
     if (outH) *outH = h->frameH;
     h->newFrame = false;
     return h->rgba.data();
+}
+
+bool N64Host_PendingFrameSize(N64HostHandle* h, int* outW, int* outH) {
+    if (!h || !h->newFrame) return false;
+    if (h->hwFramePending && h->contextReady) {
+        if (h->fbW <= 0 || h->fbH <= 0) return false;
+        if (outW) *outW = h->fbW;
+        if (outH) *outH = h->fbH;
+        return true;
+    }
+    if (h->frameW <= 0 || h->frameH <= 0) return false;
+    const size_t need = (size_t)h->frameW * (size_t)h->frameH * 4;
+    if (h->rgba.size() < need) return false;
+    if (outW) *outW = h->frameW;
+    if (outH) *outH = h->frameH;
+    return true;
+}
+
+size_t N64Host_CopyRGBA(N64HostHandle* h, uint8_t* outRGBA, size_t outCapacity, int* outW, int* outH) {
+    if (!h || !h->newFrame || !outRGBA) return 0;
+    if (h->hwFramePending && h->contextReady) {
+        if (h->fbW <= 0 || h->fbH <= 0) return 0;
+        const size_t need = (size_t)h->fbW * (size_t)h->fbH * 4;
+        if (outCapacity < need) return 0;
+        readBackHWFrameInto(h, outRGBA);
+        h->hwFramePending = false;
+        h->newFrame = false;
+        if (outW) *outW = h->frameW;
+        if (outH) *outH = h->frameH;
+        return need;
+    }
+    if (h->frameW <= 0 || h->frameH <= 0) return 0;
+    const size_t need = (size_t)h->frameW * (size_t)h->frameH * 4;
+    if (h->rgba.size() < need || outCapacity < need) return 0;
+    memcpy(outRGBA, h->rgba.data(), need);
+    h->newFrame = false;
+    if (outW) *outW = h->frameW;
+    if (outH) *outH = h->frameH;
+    return need;
 }
 
 int N64Host_ReadAudio(N64HostHandle* h, int16_t* out, int maxFrames) {
