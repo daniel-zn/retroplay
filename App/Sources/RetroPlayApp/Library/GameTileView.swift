@@ -207,6 +207,7 @@ extension View {
 }
 
 /// Shared long-press menu items for a library game (grid and Cover Flow).
+@MainActor
 @ViewBuilder
 func libraryGameContextMenu(
     _ game: LibraryGame,
