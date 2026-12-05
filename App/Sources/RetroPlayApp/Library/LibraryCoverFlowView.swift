@@ -531,27 +531,11 @@ private struct CoverFlowRow: View, Equatable {
                 .frame(width: metrics.coverWidth, height: metrics.coverHeight)
         }
         .buttonStyle(RetroPlayPressStyle())
-        .accessibilityLabel(
-            missing
-                ? "\(game.displayName), \(game.systemID.displayName), file missing"
-                : "\(game.displayName), \(game.systemID.displayName)"
-        )
+        .libraryGameAccessibility(game, missing: missing, onRequestDelete: onRequestDelete)
         .accessibilityValue(coverFlowLastPlayedText(lastPlayed[game.id]) ?? "")
-        .accessibilityHint(missing ? "The game file was removed in Files" : "Starts the game")
-        .modifier(LibraryTileDeleteAccessibilityAction(game: game, onRequestDelete: onRequestDelete))
         .contextMenu {
-            Button {
-                onSelect(game)
-            } label: {
-                Label(lastPlayed[game.id] == nil ? "Play" : "Continue", systemImage: "play.fill")
-            }
-            if onRequestDelete != nil {
-                Button(role: .destructive) {
-                    onRequestDelete?(game)
-                } label: {
-                    Label("Delete", systemImage: "trash")
-                }
-            }
+            libraryGameContextMenu(game, played: lastPlayed[game.id] != nil,
+                                   onSelect: onSelect, onRequestDelete: onRequestDelete)
         } preview: {
             // The cover facing front, whichever way it's turned in the row, at its size in the
             // row: the preview is exactly the cover, nothing around it.

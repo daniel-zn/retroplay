@@ -8,7 +8,6 @@ enum PadPalette {
         static let chassis = Color(red: 0.36, green: 0.32, blue: 0.62)
         static let chassisStroke = Color(red: 0.55, green: 0.50, blue: 0.82)
         static let dpad = Color(red: 0.16, green: 0.14, blue: 0.22)
-        static let dpadHeld = Color(red: 0.28, green: 0.24, blue: 0.40)
         static let face = Color(red: 0.42, green: 0.34, blue: 0.72)
         static let faceA = Color(red: 0.58, green: 0.42, blue: 0.88)
         static let ink = Color.white.opacity(0.92)
@@ -17,7 +16,6 @@ enum PadPalette {
     }
 
     enum N64 {
-        static let chassis = Color(red: 0.58, green: 0.58, blue: 0.60)
         static let chassisDark = Color(red: 0.42, green: 0.42, blue: 0.45)
         static let chassisStroke = Color.white.opacity(0.18)
         static let dpad = Color(red: 0.28, green: 0.28, blue: 0.30)
@@ -50,7 +48,6 @@ enum PadPalette {
         static let chassis = Color(red: 0.30, green: 0.30, blue: 0.32)
         static let chassisStroke = Color(red: 0.70, green: 0.70, blue: 0.72)
         static let dpad = Color(red: 0.10, green: 0.10, blue: 0.11)
-        static let dpadHeld = Color(red: 0.30, green: 0.30, blue: 0.32)
         static let face = Color(red: 0.80, green: 0.16, blue: 0.18)
         static let pill = Color(red: 0.16, green: 0.16, blue: 0.17)
         static let ink = Color.white.opacity(0.94)
@@ -77,7 +74,6 @@ enum PadPalette {
         static let face = Color(red: 0.24, green: 0.24, blue: 0.26)
         static let faceTop = Color(red: 0.32, green: 0.32, blue: 0.35)
         static let start = Color(red: 0.30, green: 0.30, blue: 0.33)
-        static let accent = Color(red: 0.86, green: 0.20, blue: 0.20)
         static let ink = Color.white.opacity(0.94)
     }
 
@@ -85,7 +81,6 @@ enum PadPalette {
         static let chassis = Color(red: 0.16, green: 0.15, blue: 0.15)
         static let chassisStroke = Color(red: 0.62, green: 0.52, blue: 0.40)
         static let stick = Color(red: 0.12, green: 0.12, blue: 0.12)
-        static let stickHeld = Color(red: 0.36, green: 0.30, blue: 0.24)
         static let fire = Color(red: 0.86, green: 0.36, blue: 0.14)
         static let switchFill = Color(red: 0.62, green: 0.56, blue: 0.48)
         static let ink = Color.white.opacity(0.94)

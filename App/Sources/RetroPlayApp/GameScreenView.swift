@@ -30,7 +30,7 @@ struct GameScreenView: UIViewRepresentable {
     }
 }
 
-final class GameScreenUIView: UIView, DisplayLinkTarget {
+final class GameScreenUIView: UIView {
     var store: VideoFrameStore? {
         didSet {
             if store !== oldValue {
@@ -125,7 +125,7 @@ final class GameScreenUIView: UIView, DisplayLinkTarget {
         link = nil
         reportDisplaySize()
         guard window != nil else { return }
-        link = DisplayLinkProxy.link(for: self, fps: 30...60)
+        link = DisplayLinkProxy.link(fps: 30...60) { [weak self] in self?.refresh() }
         link?.isPaused = paused
     }
 
@@ -144,30 +144,21 @@ final class GameScreenUIView: UIView, DisplayLinkTarget {
     }
 }
 
-/// A view that pulls the newest frame on every display link tick.
-@MainActor
-protocol DisplayLinkTarget: AnyObject {
-    func refresh()
-}
-
 /// Weak proxy: CADisplayLink retains its target. The link runs on the main run loop.
 @MainActor
 private final class DisplayLinkProxy: NSObject {
-    weak var target: (any DisplayLinkTarget)?
+    let onTick: () -> Void
+    init(onTick: @escaping () -> Void) { self.onTick = onTick }
 
-    static func link(for target: any DisplayLinkTarget, fps: ClosedRange<Float>) -> CADisplayLink {
-        let proxy = DisplayLinkProxy()
-        proxy.target = target
-        let link = CADisplayLink(target: proxy, selector: #selector(tick))
+    static func link(fps: ClosedRange<Float>, onTick: @escaping () -> Void) -> CADisplayLink {
+        let link = CADisplayLink(target: DisplayLinkProxy(onTick: onTick), selector: #selector(tick))
         link.preferredFrameRateRange = CAFrameRateRange(minimum: fps.lowerBound, maximum: fps.upperBound,
                                                         preferred: fps.upperBound)
         link.add(to: .main, forMode: .common)
         return link
     }
 
-    @objc func tick() {
-        target?.refresh()
-    }
+    @objc func tick() { onTick() }
 }
 
 /// A live layer behind a full-height landscape picture, so the bars beside it look black but
@@ -191,7 +182,7 @@ struct AmbientScreenView: UIViewRepresentable {
     }
 }
 
-final class AmbientScreenUIView: UIView, DisplayLinkTarget {
+final class AmbientScreenUIView: UIView {
     var store: VideoFrameStore? {
         didSet {
             if store !== oldValue {
@@ -233,7 +224,7 @@ final class AmbientScreenUIView: UIView, DisplayLinkTarget {
         link?.invalidate()
         link = nil
         guard window != nil else { return }
-        link = DisplayLinkProxy.link(for: self, fps: 10...15)
+        link = DisplayLinkProxy.link(fps: 10...15) { [weak self] in self?.refresh() }
         link?.isPaused = paused
     }
 

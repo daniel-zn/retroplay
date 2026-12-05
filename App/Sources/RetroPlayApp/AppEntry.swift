@@ -9,7 +9,7 @@ import UIKit
 /// down. Appearance preference (dark default).
 public struct RetroPlayRootView: View {
     @StateObject private var store = LibraryStore()
-    @AppStorage("retroplay.appearance") private var appearanceRaw = AppearancePreference.dark.rawValue
+    @AppStorage("retroplay.appearance") private var appearance: AppearancePreference = .dark
     @State private var systemTab: SystemTab = .all
     @State private var showImporter = false
     /// What the Files picker is open for: games, or saves (files and folders).
@@ -56,8 +56,8 @@ public struct RetroPlayRootView: View {
     @StateObject private var coverCache = CoverArtImageCache()
     @State private var boxArt = BoxArtUpdater()
     @AppStorage(BoxArtUpdater.enabledKey) private var downloadBoxArt = true
-    @AppStorage("retroplay.librarySort") private var sortRaw = LibrarySort.recentlyPlayed.rawValue
-    @AppStorage(LibraryLayout.storageKey) private var layoutRaw = LibraryLayout.grid.rawValue
+    @AppStorage("retroplay.librarySort") private var sort: LibrarySort = .recentlyPlayed
+    @AppStorage(LibraryLayout.storageKey) private var layout: LibraryLayout = .grid
     /// Newest save state per game (Play auto-saves on exit), refreshed after each session.
     @State private var lastPlayed: [UUID: Date] = [:]
     @State private var sortCache = LibrarySortCache()
@@ -69,22 +69,6 @@ public struct RetroPlayRootView: View {
         #endif
         RetroPlayFont.registerBundledFont()
         RetroPlayFont.applyUIKitAppearance()
-    }
-
-    private var appearance: AppearancePreference {
-        AppearancePreference(rawValue: appearanceRaw) ?? .dark
-    }
-
-    private var sort: LibrarySort {
-        LibrarySort(rawValue: sortRaw) ?? .recentlyPlayed
-    }
-
-    private var sortBinding: Binding<LibrarySort> {
-        Binding(get: { sort }, set: { sortRaw = $0.rawValue })
-    }
-
-    private var layout: LibraryLayout {
-        LibraryLayout(rawValue: layoutRaw) ?? .grid
     }
 
     /// Searching: the field is up or holds a query; the library shows what it finds.
@@ -155,7 +139,7 @@ public struct RetroPlayRootView: View {
     private var searchResults: [LibraryGame] {
         let matches = store.games.filter {
             LibrarySearch.matches($0, query: searchQuery) { system in
-                [system.displayName, RetroPlayTheme.shortName(system), system.defaultCoreName]
+                [system.displayName, system.shortName, system.defaultCoreName]
             }
         }
         return LibrarySort.name.sorted(matches, lastPlayed: lastPlayed)
@@ -193,7 +177,7 @@ public struct RetroPlayRootView: View {
         // Set on the window, not via preferredColorScheme, so an open Settings sheet
         // follows the Appearance picker live (and "System" really clears the override).
         .onAppear { appearance.applyToWindows() }
-        .onChange(of: appearanceRaw) { appearance.applyToWindows() }
+        .onChange(of: appearance) { appearance.applyToWindows() }
         .onAppear {
             if importTime == nil { importTime = ImportBackgroundTime(store) }
             refreshActivity()
@@ -356,7 +340,7 @@ public struct RetroPlayRootView: View {
             }
         }) {
             SettingsView(
-                appearanceRaw: $appearanceRaw,
+                appearance: $appearance,
                 gameCounts: tabCounts,
                 storageDirectories: store.storageDirectoryURLs,
                 games: store.games,
@@ -479,7 +463,7 @@ public struct RetroPlayRootView: View {
                     .disabled(!saveImports.allowsImporting)
                     LibraryFilterMenu(
                         selection: $systemTab,
-                        sort: sortBinding,
+                        sort: $sort,
                         tabs: offeredTabs(counts),
                         counts: counts
                     )
@@ -508,7 +492,7 @@ public struct RetroPlayRootView: View {
                 PlayView(game: game, romURL: store.absoluteURL(for: game), libraryGames: store.games)
             }
         }
-        .retroPlayScrollEdge()
+        .scrollEdgeEffectStyle(.soft, for: .top)
         #if DEBUG
         .libraryWorkProbe()
         #endif
@@ -709,7 +693,7 @@ public struct RetroPlayRootView: View {
                     // Jump to a system only when the whole import is that system.
                     let systems = Set(summary.added.map(\.systemID))
                     if systems.count == 1, let only = systems.first,
-                       let tab = SystemTab.allCases.first(where: { $0.systemID == only }) {
+                       let tab = SystemTab(rawValue: only.rawValue) {
                         systemTab = tab
                     } else if systems.count > 1 {
                         systemTab = .all

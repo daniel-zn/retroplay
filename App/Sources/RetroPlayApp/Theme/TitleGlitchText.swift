@@ -63,9 +63,8 @@ private struct TitleGlitchModifier: ViewModifier {
     }
 }
 
-/// Draws a title as `frame` says: its hacked glyphs in three bands with lime and violet copies
-/// split off (as the Mercurius decode draws them), a block over one on a burst's first frame,
-/// and the line smeared in lime and violet behind it.
+/// Draws a title as `frame` says: hacked glyphs split in three bands with lime and violet
+/// chromatic copies, a solid block over one on a burst's first frame, and a lime/violet smear.
 private struct GlitchTitleRenderer: TextRenderer, Equatable {
     let glitch: TitleGlitch
     /// Seconds since the title appeared.
@@ -108,8 +107,7 @@ private struct GlitchTitleRenderer: TextRenderer, Equatable {
         }
     }
 
-    /// A glyph hacked: three bands, one slid sideways, lime and violet copies split off around it
-    /// (the Mercurius decode's `hacked`, with its slicings and colours).
+    /// A glyph hacked into three horizontal bands, one slid sideways with lime and violet copies.
     static func hacked(variant: Int, height: CGFloat, top: CGFloat, dark: Bool, in context: GraphicsContext,
                        _ body: (inout GraphicsContext) -> Void) {
         let v = variant % 5

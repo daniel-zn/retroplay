@@ -3,7 +3,7 @@ import SwiftUI
 import RetroPlayCore
 
 struct SettingsView: View {
-    @Binding var appearanceRaw: String
+    @Binding var appearance: AppearancePreference
     let gameCounts: [SystemTab: Int]
     /// Games, Saves (incl. the PSP memory stick) and States — everything a user's library occupies.
     let storageDirectories: [URL]
@@ -16,18 +16,11 @@ struct SettingsView: View {
     @AppStorage(PlaySettingsKey.haptics) private var haptics = true
     @AppStorage(PlaySettingsKey.flatControls) private var flatControls = false
     @AppStorage(BoxArtUpdater.enabledKey) private var downloadBoxArt = true
-    @AppStorage(LibraryLayout.storageKey) private var layoutRaw = LibraryLayout.grid.rawValue
+    @AppStorage(LibraryLayout.storageKey) private var layout: LibraryLayout = .grid
     @Environment(\.colorScheme) private var colorScheme
 
     @State private var storageUsed: Int64?
     @State private var keptSaves: [KeptSave] = []
-
-    private var appearanceBinding: Binding<AppearancePreference> {
-        Binding(
-            get: { AppearancePreference(rawValue: appearanceRaw) ?? .dark },
-            set: { appearanceRaw = $0.rawValue }
-        )
-    }
 
     var body: some View {
         NavigationStack {
@@ -47,7 +40,7 @@ struct SettingsView: View {
             .task { await measureStorage() }
             .task { await loadKeptSaves() }
         }
-        .retroPlayScrollEdge()
+        .scrollEdgeEffectStyle(.soft, for: .top)
         .environment(\.font, RetroPlayFont.body)
         .retroPlayTypography()
         .tint(RetroPlayTheme.accent)
@@ -57,19 +50,9 @@ struct SettingsView: View {
 
     private var displaySection: some View {
         Section {
-            VStack(alignment: .leading, spacing: 10) {
-                SettingsIconLabel("Appearance", symbol: "circle.lefthalf.filled", color: .indigo)
-                Picker("Appearance", selection: appearanceBinding) {
-                    ForEach(AppearancePreference.allCases) { pref in
-                        Text(pref.title).tag(pref)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-            }
-            .padding(.vertical, 4)
+            segmentedRow("Appearance", symbol: "circle.lefthalf.filled", color: .indigo, selection: $appearance, title: \.title)
         } header: {
-            sectionHeader("Display")
+            RetroPlaySectionHeader("Display")
         }
         .listRowBackground(RetroPlayTheme.card(for: colorScheme))
     }
@@ -84,7 +67,7 @@ struct SettingsView: View {
             }
             .disabled(!soundOn)
         } header: {
-            sectionHeader("Sound")
+            RetroPlaySectionHeader("Sound")
         }
         .listRowBackground(RetroPlayTheme.card(for: colorScheme))
     }
@@ -98,31 +81,14 @@ struct SettingsView: View {
                 SettingsIconLabel("Flat Controls", symbol: "square.fill", color: .blue)
             }
         } header: {
-            sectionHeader("Controls")
+            RetroPlaySectionHeader("Controls")
         }
         .listRowBackground(RetroPlayTheme.card(for: colorScheme))
     }
 
-    private var layoutBinding: Binding<LibraryLayout> {
-        Binding(
-            get: { LibraryLayout(rawValue: layoutRaw) ?? .grid },
-            set: { layoutRaw = $0.rawValue }
-        )
-    }
-
     private var librarySection: some View {
         Section {
-            VStack(alignment: .leading, spacing: 10) {
-                SettingsIconLabel("Library Layout", symbol: "rectangle.stack.fill", color: .mint)
-                Picker("Library Layout", selection: layoutBinding) {
-                    ForEach(LibraryLayout.allCases) { layout in
-                        Text(layout.title).tag(layout)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-            }
-            .padding(.vertical, 4)
+            segmentedRow("Library Layout", symbol: "rectangle.stack.fill", color: .mint, selection: $layout, title: \.title)
             LabeledContent {
                 Text("\(gameCounts[.all] ?? 0)")
                     .font(RetroPlayFont.body)
@@ -142,7 +108,7 @@ struct SettingsView: View {
                 SettingsIconLabel("Import Games…", symbol: "plus", color: RetroPlayTheme.accent)
             }
         } header: {
-            sectionHeader("Library")
+            RetroPlaySectionHeader("Library")
         }
         .listRowBackground(RetroPlayTheme.card(for: colorScheme))
     }
@@ -162,7 +128,7 @@ struct SettingsView: View {
             }
             .accessibilityIdentifier("settings.keptSaves")
         } header: {
-            sectionHeader("Saves")
+            RetroPlaySectionHeader("Saves")
         }
         .listRowBackground(RetroPlayTheme.card(for: colorScheme))
     }
@@ -203,18 +169,31 @@ struct SettingsView: View {
                 SettingsIconLabel("Open Source Licenses", symbol: "text.book.closed.fill", color: .indigo)
             }
         } header: {
-            sectionHeader("About")
+            RetroPlaySectionHeader("About")
         }
         .listRowBackground(RetroPlayTheme.card(for: colorScheme))
     }
 
     // MARK: Helpers
 
-    private func sectionHeader(_ title: String) -> some View {
-        // Footnote rather than caption2: in capitals, 11 pt section names read as specks.
-        Text(title.uppercased())
-            .font(RetroPlayFont.footnote)
-            .foregroundStyle(RetroPlayTheme.secondaryText(for: colorScheme))
+    private func segmentedRow<T: CaseIterable & Identifiable & Hashable>(
+        _ label: String,
+        symbol: String,
+        color: Color,
+        selection: Binding<T>,
+        title: KeyPath<T, String>
+    ) -> some View where T.AllCases: RandomAccessCollection {
+        VStack(alignment: .leading, spacing: 10) {
+            SettingsIconLabel(label, symbol: symbol, color: color)
+            Picker(label, selection: selection) {
+                ForEach(T.allCases) { option in
+                    Text(option[keyPath: title]).tag(option)
+                }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+        }
+        .padding(.vertical, 4)
     }
 
     private static var versionString: String {
@@ -275,22 +254,6 @@ struct SettingsIconLabel: View {
                 .foregroundStyle(.primary)
                 .lineLimit(dynamicTypeSize.isAccessibilitySize ? 3 : 2)
                 .minimumScaleFactor(0.6)
-        }
-    }
-}
-
-extension SystemTab {
-    init(_ system: SystemID) {
-        switch system {
-        case .gba: self = .gba
-        case .n64: self = .n64
-        case .nds: self = .nds
-        case .psp: self = .psp
-        case .nes: self = .nes
-        case .snes: self = .snes
-        case .genesis: self = .genesis
-        case .atari7800: self = .atari7800
-        case .ps1: self = .ps1
         }
     }
 }

@@ -3,7 +3,7 @@ import SwiftUI
 import RetroPlayCore
 
 /// Per-system pad pieces. Portrait stacks them under the screen; landscape puts
-/// them in the thumb zones either side of it. Hardware layouts follow docs/CONTROLS-*.md.
+/// them in the thumb zones either side of it.
 @MainActor
 struct ConsolePad {
     let system: SystemID
@@ -78,7 +78,7 @@ struct ConsolePad {
                 size: (large ? 156 : 150) * scale,
                 up: GBAInput.up.bits, down: GBAInput.down.bits,
                 left: GBAInput.left.bits, right: GBAInput.right.bits,
-                fill: PadPalette.GBA.dpad, heldFill: PadPalette.GBA.dpadHeld
+                fill: PadPalette.GBA.dpad
             )
         case .psp:
             // Real PSP: D-pad above, analog nub below.
@@ -87,7 +87,7 @@ struct ConsolePad {
                     size: (large ? 144 : 136) * scale,
                     up: PSPInput.up.rawValue, down: PSPInput.down.rawValue,
                     left: PSPInput.left.rawValue, right: PSPInput.right.rawValue,
-                    fill: PadPalette.PSP.dpad, heldFill: PadPalette.PSP.nub
+                    fill: PadPalette.PSP.dpad
                 )
                 PadStick(
                     size: (large ? 122 : 108) * scale,
@@ -102,7 +102,7 @@ struct ConsolePad {
                 size: (large ? 152 : 146) * scale,
                 up: NDSInput.up.rawValue, down: NDSInput.down.rawValue,
                 left: NDSInput.left.rawValue, right: NDSInput.right.rawValue,
-                fill: PadPalette.NDS.dpad, heldFill: PadPalette.NDS.shoulder
+                fill: PadPalette.NDS.dpad
             )
         case .n64:
             // The Control Stick is what N64 games are played with, so it takes the low spot
@@ -112,7 +112,7 @@ struct ConsolePad {
                     size: (large ? 108 : 100) * scale,
                     up: N64Input.dpadUp.rawValue, down: N64Input.dpadDown.rawValue,
                     left: N64Input.dpadLeft.rawValue, right: N64Input.dpadRight.rawValue,
-                    fill: PadPalette.N64.dpad, heldFill: PadPalette.N64.chassisDark
+                    fill: PadPalette.N64.dpad
                 )
                 PadStick(
                     size: (large ? 152 : 144) * scale,
@@ -121,17 +121,11 @@ struct ConsolePad {
                     accessibilityName: "Control Stick"
                 )
             }
-        case .nes:
-            retroDPad(fill: PadPalette.NES.dpad, heldFill: PadPalette.NES.dpadHeld)
-        case .snes:
-            retroDPad(fill: PadPalette.SNES.dpad, heldFill: PadPalette.SNES.shoulder)
-        case .genesis:
-            retroDPad(fill: PadPalette.Genesis.dpad, heldFill: PadPalette.Genesis.faceTop)
-        case .atari7800:
-            // The Pro-Line joystick, as eight-way directions.
-            retroDPad(fill: PadPalette.Atari7800.stick, heldFill: PadPalette.Atari7800.stickHeld)
-        case .ps1:
-            retroDPad(fill: PadPalette.PS1.dpad, heldFill: PadPalette.PS1.shoulder)
+        case .nes: retroDPad(fill: PadPalette.NES.dpad)
+        case .snes: retroDPad(fill: PadPalette.SNES.dpad)
+        case .genesis: retroDPad(fill: PadPalette.Genesis.dpad)
+        case .atari7800: retroDPad(fill: PadPalette.Atari7800.stick)
+        case .ps1: retroDPad(fill: PadPalette.PS1.dpad)
         }
     }
 
@@ -145,12 +139,10 @@ struct ConsolePad {
                 ink: PadPalette.GBA.ink
             )
         case .psp:
-            PadDiamond(
-                top: .init(title: "△", bits: PSPInput.triangle.rawValue, fill: PadPalette.PSP.face, ink: PadPalette.PSP.triangle, name: "Triangle"),
-                right: .init(title: "○", bits: PSPInput.circle.rawValue, fill: PadPalette.PSP.face, ink: PadPalette.PSP.circle, name: "Circle"),
-                bottom: .init(title: "✕", bits: PSPInput.cross.rawValue, fill: PadPalette.PSP.face, ink: PadPalette.PSP.cross, name: "Cross"),
-                left: .init(title: "□", bits: PSPInput.square.rawValue, fill: PadPalette.PSP.face, ink: PadPalette.PSP.square, name: "Square"),
-                diameter: (large ? 60 : 54) * scale
+            playStationDiamond(
+                triangle: PSPInput.triangle.rawValue, circle: PSPInput.circle.rawValue,
+                cross: PSPInput.cross.rawValue, square: PSPInput.square.rawValue,
+                fill: PadPalette.PSP.face
             )
         case .nds:
             PadDiamond(
@@ -203,43 +195,23 @@ struct ConsolePad {
                 ink: PadPalette.Atari7800.ink
             )
         case .ps1:
-            PadDiamond(
-                top: .init(title: "△", bits: RetroPadInput.PS1.triangle.rawValue, fill: PadPalette.PS1.face, ink: PadPalette.PSP.triangle, name: "Triangle"),
-                right: .init(title: "○", bits: RetroPadInput.PS1.circle.rawValue, fill: PadPalette.PS1.face, ink: PadPalette.PSP.circle, name: "Circle"),
-                bottom: .init(title: "✕", bits: RetroPadInput.PS1.cross.rawValue, fill: PadPalette.PS1.face, ink: PadPalette.PSP.cross, name: "Cross"),
-                left: .init(title: "□", bits: RetroPadInput.PS1.square.rawValue, fill: PadPalette.PS1.face, ink: PadPalette.PSP.square, name: "Square"),
-                diameter: (large ? 60 : 54) * scale
+            playStationDiamond(
+                triangle: RetroPadInput.PS1.triangle.rawValue, circle: RetroPadInput.PS1.circle.rawValue,
+                cross: RetroPadInput.PS1.cross.rawValue, square: RetroPadInput.PS1.square.rawValue,
+                fill: PadPalette.PS1.face
             )
         }
     }
 
     // MARK: Center
 
-    @ViewBuilder var center: some View {
-        switch system {
-        case .gba:
-            pills(select: GBAInput.select.bits, start: GBAInput.start.bits, fill: PadPalette.GBA.startSelect, ink: PadPalette.GBA.ink)
-        case .psp:
-            pills(select: PSPInput.select.rawValue, start: PSPInput.start.rawValue, fill: PadPalette.PSP.silver, ink: PadPalette.PSP.chassis)
-        case .nds:
-            pills(select: NDSInput.select.rawValue, start: NDSInput.start.rawValue, fill: PadPalette.NDS.shoulder, ink: PadPalette.NDS.ink)
-        case .n64:
-            PadPillButton(title: "START", bits: N64Input.start.rawValue, scale: pillScale, fill: PadPalette.N64.start, ink: PadPalette.N64.inkLight)
-        case .nes:
-            pills(select: RetroPadInput.select.rawValue, start: RetroPadInput.start.rawValue, fill: PadPalette.NES.pill, ink: PadPalette.NES.ink)
-        case .snes:
-            pills(select: RetroPadInput.select.rawValue, start: RetroPadInput.start.rawValue, fill: PadPalette.SNES.pill, ink: PadPalette.SNES.ink)
-        case .genesis:
-            PadPillButton(title: "START", bits: RetroPadInput.start.rawValue, scale: pillScale, fill: PadPalette.Genesis.start, ink: PadPalette.Genesis.ink)
-        case .atari7800:
-            // The console's switches; most games start on Reset or Pause.
-            HStack(spacing: 14 * scale) {
-                atariSwitch("SELECT", RetroPadInput.Atari7800.select)
-                atariSwitch("PAUSE", RetroPadInput.Atari7800.pause)
-                atariSwitch("RESET", RetroPadInput.Atari7800.reset)
+    var center: some View {
+        let spacing: CGFloat = (system == .atari7800 ? 14 : (large ? 28 : 16)) * scale
+        return HStack(spacing: spacing) {
+            ForEach(centreButtons.indices, id: \.self) { index in
+                let button = centreButtons[index]
+                PadPillButton(title: button.title, bits: button.bits, scale: pillScale, fill: button.fill, ink: button.ink)
             }
-        case .ps1:
-            pills(select: RetroPadInput.select.rawValue, start: RetroPadInput.start.rawValue, fill: PadPalette.PS1.pill, ink: PadPalette.PS1.ink)
         }
     }
 
@@ -333,26 +305,14 @@ struct ConsolePad {
     /// (D-pad / stick on the left, face buttons on the right), so a fitted screen
     /// can sit between the columns without anything overlapping it.
     var landscapeColumnWidth: CGFloat {
-        if large {
-            switch system {
-            case .gba: return 156 * scale
-            case .psp, .nds: return 168 * scale
-            case .n64: return 160 * scale
-            case .nes: return 168 * scale
-            case .snes, .ps1: return 168 * scale
-            case .genesis: return Self.genesisWidth(78 * 0.74) * scale
-            case .atari7800: return 156 * scale
-            }
+        let base: CGFloat = switch system {
+        case .gba, .atari7800: large ? 156 : 150
+        case .psp, .nds, .snes, .ps1: large ? 168 : 151
+        case .n64: large ? 160 : 146
+        case .nes: large ? 168 : 154
+        case .genesis: Self.genesisWidth(large ? 78 * 0.74 : 48)
         }
-        switch system {
-        case .gba: return 150 * scale
-        case .psp, .nds: return 151 * scale
-        case .n64: return 146 * scale
-        case .nes: return 154 * scale
-        case .snes, .ps1: return 151 * scale
-        case .genesis: return Self.genesisWidth(48) * scale
-        case .atari7800: return 150 * scale
-        }
+        return base * scale
     }
 
     /// Each landscape column's height as `perScale × scale + fixed`: shoulders and thumb
@@ -360,42 +320,37 @@ struct ConsolePad {
     /// SELECT / START sit in the bottom-centre row, outside the columns). Mirrors
     /// `PlayView.landscapeLayout`.
     private static func landscapeColumns(_ system: SystemID, large: Bool) -> [(perScale: CGFloat, fixed: CGFloat)] {
-        // Shoulder height.
         let top: CGFloat = large ? 42 : 40
         // Each: 2 × 6 edge padding + 6 spacer.
-        let left: CGFloat = 18, right: CGFloat = 18
-        let leftCluster: CGFloat, rightCluster: CGFloat
-        switch (system, large) {
-        case (.gba, false): (leftCluster, rightCluster) = (150, 74 * 1.84)
-        case (.gba, true): (leftCluster, rightCluster) = (156, 78 * 1.84)
-        case (.nds, false): (leftCluster, rightCluster) = (146, 54 * 2.8)
-        case (.nds, true): (leftCluster, rightCluster) = (152, 60 * 2.8)
+        let pad: CGFloat = 18
+        let (leftCluster, rightCluster): (CGFloat, CGFloat) = switch system {
+        case .gba, .atari7800:
+            large ? (156, 78 * 1.84) : (150, 74 * 1.84)
+        case .nds:
+            large ? (152, 60 * 2.8) : (146, 54 * 2.8)
         // PSP's face buttons are lifted level with the D-pad (`landscapeFaceLift`): from their
         // top, half the diamond, then the D-pad's lower half, the gap and the stick.
-        case (.psp, false): (leftCluster, rightCluster) = (136 + 6 + 108, 54 * 1.4 + 68 + 6 + 108)
-        case (.psp, true): (leftCluster, rightCluster) = (144 + 6 + 122, 60 * 1.4 + 72 + 6 + 122)
-        case (.n64, false): (leftCluster, rightCluster) = (100 + 6 + 144, 40 * 2.8 + 6 + 104)
-        case (.n64, true): (leftCluster, rightCluster) = (108 + 6 + 152, 44 * 2.8 + 6 + 108 * 1.08)
-        case (.nes, false): (leftCluster, rightCluster) = (150, 70)
-        case (.nes, true): (leftCluster, rightCluster) = (156, 76)
-        case (.snes, false), (.ps1, false): (leftCluster, rightCluster) = (150, 54 * 2.8)
-        case (.snes, true), (.ps1, true): (leftCluster, rightCluster) = (156, 60 * 2.8)
-        case (.genesis, false): (leftCluster, rightCluster) = (150, 48 * 1.9)
-        case (.genesis, true): (leftCluster, rightCluster) = (156, 78 * 0.74 * 1.9)
-        case (.atari7800, false): (leftCluster, rightCluster) = (150, 74 * 1.84)
-        case (.atari7800, true): (leftCluster, rightCluster) = (156, 78 * 1.84)
+        case .psp:
+            large ? (144 + 6 + 122, 60 * 1.4 + 72 + 6 + 122) : (136 + 6 + 108, 54 * 1.4 + 68 + 6 + 108)
+        case .n64:
+            large ? (108 + 6 + 152, 44 * 2.8 + 6 + 108 * 1.08) : (100 + 6 + 144, 40 * 2.8 + 6 + 104)
+        case .nes:
+            large ? (156, 76) : (150, 70)
+        case .snes, .ps1:
+            large ? (156, 60 * 2.8) : (150, 54 * 2.8)
+        case .genesis:
+            large ? (156, 78 * 0.74 * 1.9) : (150, 48 * 1.9)
         }
         // Systems without shoulder buttons, and PS1's two stacked rows.
-        let shoulders: CGFloat
-        switch system {
-        case .nes, .genesis, .atari7800: shoulders = 0
-        case .ps1: shoulders = 2 * top * psShoulderRatio + 6
-        default: shoulders = top
+        let shoulders: CGFloat = switch system {
+        case .nes, .genesis, .atari7800: 0
+        case .ps1: 2 * top * psShoulderRatio + 6
+        default: top
         }
         // PSP: the face buttons' lift is counted in the cluster, over an 8 pt foot.
         return [
-            (shoulders + leftCluster, left),
-            (shoulders + rightCluster, system == .psp ? left + 8 : right),
+            (shoulders + leftCluster, pad),
+            (shoulders + rightCluster, system == .psp ? pad + 8 : pad),
         ]
     }
 
@@ -421,12 +376,24 @@ struct ConsolePad {
     // MARK: Helpers
 
     /// The shared D-pad for the libretro systems (RetroPad direction bits).
-    private func retroDPad(fill: Color, heldFill: Color) -> some View {
+    private func retroDPad(fill: Color) -> some View {
         PadDPad(
             size: (large ? 156 : 150) * scale,
             up: RetroPadInput.up.rawValue, down: RetroPadInput.down.rawValue,
             left: RetroPadInput.left.rawValue, right: RetroPadInput.right.rawValue,
-            fill: fill, heldFill: heldFill
+            fill: fill
+        )
+    }
+
+    private func playStationDiamond(
+        triangle: UInt32, circle: UInt32, cross: UInt32, square: UInt32, fill: Color
+    ) -> some View {
+        PadDiamond(
+            top: .init(title: "△", bits: triangle, fill: fill, ink: PadPalette.PSP.triangle, name: "Triangle"),
+            right: .init(title: "○", bits: circle, fill: fill, ink: PadPalette.PSP.circle, name: "Circle"),
+            bottom: .init(title: "✕", bits: cross, fill: fill, ink: PadPalette.PSP.cross, name: "Cross"),
+            left: .init(title: "□", bits: square, fill: fill, ink: PadPalette.PSP.square, name: "Square"),
+            diameter: (large ? 60 : 54) * scale
         )
     }
 
@@ -476,10 +443,6 @@ struct ConsolePad {
     /// Width of the Genesis face for a bottom-row diameter `d` (three buttons, two gaps).
     static func genesisWidth(_ d: CGFloat) -> CGFloat { d * 3.32 }
 
-    private func atariSwitch(_ title: String, _ bits: RetroPadInput) -> some View {
-        PadPillButton(title: title, bits: bits.rawValue, scale: pillScale, fill: PadPalette.Atari7800.switchFill, ink: PadPalette.Atari7800.inkDark)
-    }
-
     private func shoulder(
         _ title: String, _ bits: UInt32, _ fill: Color, _ ink: Color,
         width: CGFloat = 92, heightRatio: CGFloat = 1, outer: HorizontalEdge? = nil
@@ -491,13 +454,6 @@ struct ConsolePad {
             height: (large ? (landscape ? 42 : 48) : 40) * heightRatio * scale,
             fill: fill, ink: ink, outer: outer
         )
-    }
-
-    private func pills(select: UInt32, start: UInt32, fill: Color, ink: Color) -> some View {
-        HStack(spacing: (large ? 28 : 16) * scale) {
-            PadPillButton(title: "SELECT", bits: select, scale: pillScale, fill: fill, ink: ink)
-            PadPillButton(title: "START", bits: start, scale: pillScale, fill: fill, ink: ink)
-        }
     }
 
     /// Nintendo two-button face: secondary (B) lower-left, primary (A) upper-right on a

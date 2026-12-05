@@ -74,28 +74,12 @@ struct LibraryGridView<Header: View>: View {
                         .buttonStyle(RetroPlayPressStyle())
                         // Four rows either way: ready before they scroll in.
                         .onAppear { prefetchCovers(index, columnCount * 4) }
-                        .accessibilityLabel(
-                            isMissing
-                                ? "\(game.displayName), \(game.systemID.displayName), file missing"
-                                : "\(game.displayName), \(game.systemID.displayName)"
-                        )
-                        .accessibilityHint(isMissing ? "The game file was removed in Files" : "Starts the game")
-                        .modifier(LibraryTileDeleteAccessibilityAction(game: game, onRequestDelete: onRequestDelete))
+                        .libraryGameAccessibility(game, missing: isMissing, onRequestDelete: onRequestDelete)
                         .contentShape(.contextMenuPreview,
                                       GameTileCoverOutline(aspect: CoverArt.aspect(cover, game: game)))
                         .contextMenu {
-                            Button {
-                                onSelect(game)
-                            } label: {
-                                Label(lastPlayed[game.id] == nil ? "Play" : "Continue", systemImage: "play.fill")
-                            }
-                            if onRequestDelete != nil {
-                                Button(role: .destructive) {
-                                    onRequestDelete?(game)
-                                } label: {
-                                    Label("Delete", systemImage: "trash")
-                                }
-                            }
+                            libraryGameContextMenu(game, played: lastPlayed[game.id] != nil,
+                                                   onSelect: onSelect, onRequestDelete: onRequestDelete)
                         }
                     }
                 }
@@ -142,21 +126,6 @@ extension LibraryGridView {
         case .down: focusedIndex = min(games.count - 1, index + columnCount)
         case .confirm: onSelect(games[index])
         case .back, .previousPage, .nextPage: break
-        }
-    }
-}
-
-struct LibraryTileDeleteAccessibilityAction: ViewModifier {
-    let game: LibraryGame
-    let onRequestDelete: ((LibraryGame) -> Void)?
-
-    func body(content: Content) -> some View {
-        if let onRequestDelete {
-            content.accessibilityAction(named: "Delete") {
-                onRequestDelete(game)
-            }
-        } else {
-            content
         }
     }
 }
