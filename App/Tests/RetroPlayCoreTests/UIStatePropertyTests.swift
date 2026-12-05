@@ -6,8 +6,7 @@ import XCTest
 
 /// Property tests for UI-facing state models and policies pulled into RetroPlayCore:
 /// PadInputModel, GameImports, LibrarySort, CoverArtStore.prefetchOrder, CustomCovers,
-/// RecentSearches, ExternalDisplayState, PlaySessionToken, PlayLoadReducer, and
-/// PlayLoadActionCoordinator.
+/// RecentSearches, ExternalDisplayState, PlayLoad, and PlayLoadQueue.
 final class UIStatePropertyTests: XCTestCase {
     private final class ObservedFlag: @unchecked Sendable {
         var dirty = false
@@ -438,9 +437,10 @@ final class UIStatePropertyTests: XCTestCase {
         }
     }
 
-    // MARK: - ExternalDisplay, PlaySessionToken, PlayLoadReducer, PlayLoadActionCoordinator
+    // MARK: - ExternalDisplay, PlayLoad, PlayLoadQueue
 
-    /// ExternalDisplay, PlaySessionToken, PlaybackResumePolicy, LeavePlayPolicy, and PlayLoadReducer satisfy their algebraic and gating contracts for all input combinations.
+    /// ExternalDisplay and PlayLoad.rejection satisfy their algebraic and gating contracts for all input combinations.
+    @MainActor
     func testPlaybackPoliciesAndLoadReducerContracts() {
         forAll(count: 150) { g in
             // PhonePlaybackPresentation
@@ -464,62 +464,42 @@ final class UIStatePropertyTests: XCTestCase {
                 legacy && tracked > 0 && screens < 2
             )
 
-            // PlaySessionToken monotonicity
-            let start = PlaySessionToken(rawValue: UInt64(g.int(0...10_000)))
-            let next = start.bumped()
-            XCTAssertFalse(start.isCurrent(live: next))
-            XCTAssertTrue(next.isCurrent(live: next))
-
-            // PlaybackResumePolicy & LeavePlayPolicy
-            let userPaused = g.bool()
-            let bgPaused = g.bool()
-            XCTAssertEqual(
-                PlaybackResumePolicy.shouldResumeAfterOperation(userPaused: userPaused, pausedForBackground: bgPaused),
-                !userPaused && !bgPaused
-            )
-            let stillBusy = g.bool()
-            XCTAssertEqual(LeavePlayPolicy.shouldAutoSaveAfterWaiting(saveStillBusy: stillBusy), !stillBusy)
-
-            // PlayLoadReducer gate & status line contract: every rejection has a non-nil status line; .execute has nil.
+            // PlayLoad.rejection contract: every rejection has a non-nil status line; nil means all preconditions hold.
             let entry = SaveStateStore.Entry(slot: g.int(0...4), url: URL(fileURLWithPath: "/tmp/s.state"), modifiedAt: Date())
             let command: PlayLoadCommand = g.pick([.quickLoad, .loadEntry(entry), .restartFromScratch])
             let saveBusy = g.bool()
             let hasCore = g.bool()
             let supports = g.bool()
             let hasHistory = g.bool()
-            let gate = PlayLoadReducer.gate(
-                for: command,
-                saveBusy: saveBusy,
-                hasCore: hasCore,
-                supportsSaveState: supports,
-                hasSaveHistory: hasHistory
-            )
-            if gate == .execute {
-                XCTAssertNil(PlayLoadReducer.statusLine(for: gate))
+            let core: RecordingCore? = hasCore ? RecordingCore(supportsSaveState: supports) : nil
+            let context = PlayLoad.Context(core: core, saveBusy: saveBusy, system: .gba, gameID: UUID())
+            let rejection = PlayLoad.rejection(command, context: context, hasSaves: hasHistory)
+            if rejection == nil {
                 XCTAssertFalse(saveBusy)
                 XCTAssertTrue(hasCore)
                 if command != .restartFromScratch { XCTAssertTrue(supports) }
                 if command == .quickLoad { XCTAssertTrue(hasHistory) }
             } else {
-                XCTAssertNotNil(PlayLoadReducer.statusLine(for: gate))
+                XCTAssertFalse(rejection!.isEmpty)
             }
         }
     }
 
-    /// Random sequences of PlayLoadActionCoordinator submissions and cancellations always supersede older tickets so only the latest non-cancelled command remains current (5028062).
+    /// Random sequences of PlayLoadQueue submissions and cancellations always supersede older tickets so only the latest non-cancelled command remains current (5028062).
     @MainActor
     func testPlayLoadActionCoordinatorSupersedesAndCancelsOldTickets() async {
         await forAllAsync(count: 40) { g in
-            let coordinator = PlayLoadActionCoordinator()
+            let queue = PlayLoadQueue()
             var seenCurrentAtEnd: [Int] = []
             var expectedLastValidSeq: Int? = nil
+            var lastTicketCheck: (@MainActor () -> Bool)? = nil
 
             let steps = g.int(3...12)
             for seq in 0..<steps {
                 if g.bool(0.75) {
-                    let cmd: PlayLoadCommand = g.bool() ? .quickLoad : .restartFromScratch
                     expectedLastValidSeq = seq
-                    coordinator.submit(cmd) { _, stillCurrent in
+                    queue.submit { stillCurrent in
+                        lastTicketCheck = stillCurrent
                         await Task.yield()
                         if stillCurrent() {
                             seenCurrentAtEnd.append(seq)
@@ -527,7 +507,7 @@ final class UIStatePropertyTests: XCTestCase {
                     }
                     if g.bool(0.4) { await Task.yield() }
                 } else {
-                    coordinator.cancel()
+                    queue.cancel()
                     expectedLastValidSeq = nil
                 }
             }
@@ -540,7 +520,9 @@ final class UIStatePropertyTests: XCTestCase {
             } else {
                 for _ in 0..<10 { await Task.yield() }
                 // After a trailing cancel, no old ticket can claim to be current.
-                XCTAssertFalse(coordinator.isCurrent(0))
+                if let check = lastTicketCheck {
+                    XCTAssertFalse(check())
+                }
             }
         }
     }

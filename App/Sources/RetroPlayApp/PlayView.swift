@@ -87,7 +87,7 @@ public struct PlayView: View {
         return PlaySession(game: game, romURL: romURL, environment: PlaySessionEnvironment(
             paths: SavePaths(),
             libraryGames: { libraryGames },
-            makeCore: { CoreFactory.makeCore(for: game.systemID) },
+            makeCore: { NativeEmulatorCore(systemID: game.systemID) },
             validateROM: { try PSPROMOwnership.validate(romURL: romURL, game: game) },
             isAppActive: { UIApplication.shared.applicationState == .active },
             inputState: { input.state },

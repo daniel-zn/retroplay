@@ -135,8 +135,8 @@ public final class PlaySession {
     /// core is still showing the intro, so no auto-save may overwrite slot 0 with it.
     public private(set) var autoResumePending = false
 
-    @ObservationIgnored private var sessionToken = PlaySessionToken(rawValue: 0)
-    @ObservationIgnored private let loadCoordinator = PlayLoadActionCoordinator()
+    @ObservationIgnored private var sessionToken = 0
+    @ObservationIgnored private let loadQueue = PlayLoadQueue()
 
     public init(game: LibraryGame, romURL: URL, environment: PlaySessionEnvironment) {
         self.game = game
@@ -230,16 +230,12 @@ public final class PlaySession {
     }
 
     public func submitLoadCommand(_ command: PlayLoadCommand) {
-        loadCoordinator.submit(command) { [self] command, stillCurrent in
-            await PlayLoadDriver.run(
+        loadQueue.submit { [self] stillCurrent in
+            await PlayLoad.run(
                 command,
-                context: PlayLoadDriver.Context(
+                context: PlayLoad.Context(
                     core: core,
                     saveBusy: busy || importingSave,
-                    entries: saveEntries,
-                    // The menu is open, so the game is paused; loading closes the menu and resumes.
-                    wasPaused: true,
-                    pausedForBackground: false,
                     system: system,
                     gameID: game.id,
                     paths: paths
@@ -251,12 +247,12 @@ public final class PlaySession {
         }
     }
 
-    private func applyLoadEffect(_ effect: PlayLoadDriver.Effect) {
+    private func applyLoadEffect(_ effect: PlayLoad.Effect) {
         switch effect {
         case .status(let line):
-            if line.hasPrefix("Quick load OK") || line.hasPrefix("Loaded previous") {
-                setMenuOpen(false)
-            }
+            showToast(line)
+        case .loaded(let line):
+            setMenuOpen(false)
             showToast(line)
         case .alert(let message):
             alertMessage = message
@@ -276,7 +272,7 @@ public final class PlaySession {
     }
 
     private func reboot(autoResume: Bool) async {
-        sessionToken = sessionToken.bumped()
+        sessionToken += 1
         environment.attachVideo(nil)
         let oldCore = core
         core = nil
@@ -359,9 +355,9 @@ public final class PlaySession {
             resumeIfActive()
         }
         // Cancel any pending load/restart command so it cannot race the battery-save install.
-        loadCoordinator.cancel()
-        guard await BatterySaveReload.waitForSaveIdle(isSaveBusy: { self.busy }, sleep: sleepNanoseconds) else {
-            saveImportMessage = BatterySaveReload.saveIdleTimeoutNotice
+        loadQueue.cancel()
+        guard await PlayLoad.waitForSaveIdle(isSaveBusy: { self.busy }, sleep: sleepNanoseconds) else {
+            saveImportMessage = PlayLoad.saveIdleTimeoutNotice
             return
         }
         guard !didLeave, !leaving else { return }
@@ -389,14 +385,14 @@ public final class PlaySession {
                 busy = false
             }
             guard !didLeave, !leaving, core === running else { return }
-            sessionToken = sessionToken.bumped()
+            sessionToken += 1
             environment.attachVideo(nil)
             core = nil
             await running.stopAndWait()
         } else {
             // Even with no running core yet, bump the token so an in-flight boot() loading a ROM
             // cannot start a core while installSave writes the battery save.
-            sessionToken = sessionToken.bumped()
+            sessionToken += 1
         }
         guard !didLeave, !leaving else { return }
         var imported = false
@@ -441,11 +437,11 @@ public final class PlaySession {
         didLeave = true
         leaving = true
         core?.pause()
-        loadCoordinator.cancel()
+        loadQueue.cancel()
         let endBackgroundTime = environment.beginBackgroundTask("RetroPlay.QuitSave")
         defer { endBackgroundTime() }
-        let idle = await BatterySaveReload.waitForSaveIdle(isSaveBusy: { self.busy }, sleep: sleepNanoseconds)
-        if autoSave, LeavePlayPolicy.shouldAutoSaveAfterWaiting(saveStillBusy: !idle),
+        let idle = await PlayLoad.waitForSaveIdle(isSaveBusy: { self.busy }, sleep: sleepNanoseconds)
+        if autoSave, idle,
            // Before the N64 resume lands the core shows the intro; saving would replace slot 0.
            !autoResumePending,
            let core, core.supportsSaveState {
@@ -463,7 +459,7 @@ public final class PlaySession {
                 }
             }
         }
-        sessionToken = sessionToken.bumped()
+        sessionToken += 1
         await shutdown()
         onDismiss()
     }
@@ -542,12 +538,12 @@ public final class PlaySession {
             try await instance.loadROM(at: romURL, saves: paths)
             loading.end()
         } catch {
-            guard token.isCurrent(live: sessionToken) else { return }
+            guard token == sessionToken else { return }
             phase = .failed(error.localizedDescription)
             return
         }
         // The view may have been closed (or restarted) while the ROM was loading.
-        guard !Task.isCancelled, token.isCurrent(live: sessionToken), !didLeave else {
+        guard !Task.isCancelled, token == sessionToken, !didLeave else {
             instance.stop()
             return
         }
@@ -569,13 +565,12 @@ public final class PlaySession {
                 system: system,
                 gameID: game.id,
                 paths: paths,
-                resumeAfterLoad: false,
                 notBefore: importedAt,
-                shouldContinue: { token.isCurrent(live: self.sessionToken) && !self.didLeave }
+                shouldContinue: { token == self.sessionToken && !self.didLeave }
             )
             refreshSaveEntries()
         }
-        guard token.isCurrent(live: sessionToken), !didLeave else {
+        guard token == sessionToken, !didLeave else {
             instance.stop()
             return
         }
@@ -595,19 +590,18 @@ public final class PlaySession {
         }
         #endif
         if autoResume, !resumeBeforeStart {
-            await environment.waitForFirstFrame(instance) { !token.isCurrent(live: self.sessionToken) || self.didLeave }
-            guard token.isCurrent(live: sessionToken), !didLeave else { return }
+            await environment.waitForFirstFrame(instance) { token != self.sessionToken || self.didLeave }
+            guard token == sessionToken, !didLeave else { return }
             resumeStatus = await AutoResumeLoader.apply(
                 core: instance,
                 system: system,
                 gameID: game.id,
                 paths: paths,
-                resumeAfterLoad: false,
                 notBefore: importedAt,
-                shouldContinue: { token.isCurrent(live: self.sessionToken) && !self.didLeave }
+                shouldContinue: { token == self.sessionToken && !self.didLeave }
             )
             // A newer boot owns the flag once the token moved on.
-            guard token.isCurrent(live: sessionToken) else { return }
+            guard token == sessionToken else { return }
             autoResumePending = false
             refreshSaveEntries()
             guard !didLeave else { return }
@@ -623,8 +617,10 @@ public final class PlaySession {
         NSLog("RP_SMOKE resume %@", String(describing: resumeStatus))
         #endif
         switch resumeStatus {
-        case .loaded, .failed:
-            showToast(AutoResumeLoader.statusLine(for: resumeStatus))
+        case .loaded:
+            showToast("Resumed from quick save")
+        case .failed:
+            showToast("Auto-load failed — starting fresh")
         case .firstRun, .cancelled:
             if freshAfterImport { showToast("Started fresh with the imported save") }
         }

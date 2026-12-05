@@ -203,7 +203,7 @@ final class SaveImportWalkTests: XCTestCase {
         try LibrarySaveImporter.install(plan, from: source, overwrite: true, gameIDs: [zelda.id], paths: paths)
 
         XCTAssertTrue(FreshBoot.isPending(zelda.id, system: .gba, paths: paths))
-        let core = ResumeRecordingCore()
+        let core = RecordingCore()
         let status = await AutoResumeLoader.apply(
             core: core, system: .gba, gameID: zelda.id, paths: paths,
             notBefore: FreshBoot.importDate(zelda.id, paths: paths)
@@ -247,22 +247,6 @@ private final class FailingMoveFileManager: FileManager, @unchecked Sendable {
     override func moveItem(at srcURL: URL, to dstURL: URL) throws {
         throw CocoaError(.fileWriteUnknown)
     }
-}
-
-private final class ResumeRecordingCore: TestEmulatorCore, @unchecked Sendable {
-    let systemID = SystemID.gba
-    let coreName = "ResumeRecordingCore"
-    let supportsSaveState = true
-    let supportsFastForward = false
-    private(set) var loaded: URL?
-
-    func start() {}
-    func pause() {}
-    func resume() {}
-    func stop() {}
-    func saveState(to url: URL) async throws {}
-    func setFastForward(_ enabled: Bool) {}
-    func loadState(from url: URL) async throws { loaded = url }
 }
 
 /// Counts FolderWalk's folder listings and how many entries each one pulled, while installed.

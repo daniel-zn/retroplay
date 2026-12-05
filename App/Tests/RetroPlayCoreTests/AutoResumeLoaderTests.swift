@@ -2,307 +2,123 @@
 import XCTest
 @testable import RetroPlayCore
 
+/// Auto-resume on entering Play: the newest loadable save state, never trapping navigation.
+@MainActor
 final class AutoResumeLoaderTests: XCTestCase {
-    // MARK: - Pure decision logic
+    private var paths: SavePaths!
+    private var cleanup: (() -> Void)!
+    private let gameID = UUID()
 
-    func testDecisionIsFirstRunWhenNoQuickSaveExists() {
-        XCTAssertEqual(
-            AutoResumeLoader.decide(hasSaveHistory: false, supportsSaveState: true),
-            .firstRun
+    override func setUp() async throws {
+        (paths, cleanup) = try makeSandboxPaths("rp-autoresume")
+    }
+
+    override func tearDown() async throws { cleanup() }
+
+    /// Commits quick saves holding `values`, oldest first, so the last one is slot 0.
+    private func commit(_ values: [String], system: SystemID = .gba) throws {
+        for value in values {
+            let staged = try SaveStateStore.stagingSaveURL(system: system, gameID: gameID, paths: paths)
+            try Data(value.utf8).write(to: staged)
+            try SaveStateStore.commitStagedQuickSave(staged, system: system, gameID: gameID, paths: paths)
+        }
+    }
+
+    private func resume(_ core: RecordingCore, shouldContinue: @escaping @MainActor () -> Bool = { true })
+        async -> AutoResumeLoader.Status {
+        await AutoResumeLoader.apply(
+            core: core, system: core.systemID, gameID: gameID, paths: paths, shouldContinue: shouldContinue
         )
     }
 
-    func testDecisionIsFirstRunWhenCoreDoesNotSupportSaveState() {
-        XCTAssertEqual(
-            AutoResumeLoader.decide(hasSaveHistory: true, supportsSaveState: false),
-            .firstRun
-        )
+    private func loadedText(_ core: RecordingCore) throws -> String {
+        try String(contentsOf: XCTUnwrap(core.loaded), encoding: .utf8)
     }
 
-    func testDecisionIsAttemptLoadWhenQuickSaveExistsAndSupported() {
-        XCTAssertEqual(
-            AutoResumeLoader.decide(hasSaveHistory: true, supportsSaveState: true),
-            .attemptLoad
-        )
-    }
-
-    func testStatusLinesNeverImplyATrapOrCrash() {
-        XCTAssertEqual(AutoResumeLoader.statusLine(for: .loaded), "Resumed from quick save")
-        XCTAssertEqual(AutoResumeLoader.statusLine(for: .firstRun), "Waiting for first frame…")
-        XCTAssertEqual(AutoResumeLoader.statusLine(for: .failed), "Auto-load failed — starting fresh")
-        XCTAssertEqual(AutoResumeLoader.statusLine(for: .cancelled), "Waiting for first frame…")
-    }
-
-    // MARK: - End-to-end `apply` against a fake core + real SavePaths sandbox
-
-    func testApplySkipsLoadWhenQuickSaveIsMissing() async throws {
-        let (paths, cleanup) = try makeSandboxPaths()
-        defer { cleanup() }
-
+    /// No save state yet is a first run: nothing is loaded.
+    func testNoSaveIsFirstRun() async {
         let core = RecordingCore()
-        let status = await AutoResumeLoader.apply(
-            core: core,
-            system: .psp,
-            gameID: UUID(),
-            paths: paths
-        )
-
-        XCTAssertEqual(status, .firstRun)
+        let result = await resume(core)
+        XCTAssertEqual(result, .firstRun)
         XCTAssertFalse(core.loadStateCalled)
     }
 
-    func testApplyLoadsWhenQuickSaveExists() async throws {
-        let (paths, cleanup) = try makeSandboxPaths()
-        defer { cleanup() }
-
-        let gameID = UUID()
-        let quickURL = try SaveStateStore.quickSaveURL(system: .psp, gameID: gameID, paths: paths)
-        try Data("fake-state".utf8).write(to: quickURL)
-
+    /// A core without save states starts fresh even when a quick save exists.
+    func testCoreWithoutSaveStatesIsFirstRun() async throws {
+        try commit(["state"])
         let core = RecordingCore()
-        let status = await AutoResumeLoader.apply(
-            core: core,
-            system: .psp,
-            gameID: gameID,
-            paths: paths
-        )
+        core.supportsSaveState = false
+        let result = await resume(core)
+        XCTAssertEqual(result, .firstRun)
+        XCTAssertFalse(core.loadStateCalled)
+    }
 
-        XCTAssertEqual(status, .loaded)
-        XCTAssertTrue(core.loadStateCalled)
-        XCTAssertEqual(core.loadStateURL, quickURL)
+    /// The quick save loads and the core is left paused: the boot resumes it after `start()`.
+    func testLoadsQuickSaveAndLeavesCorePaused() async throws {
+        try commit(["state"])
+        let core = RecordingCore()
+        let result = await resume(core)
+        XCTAssertEqual(result, .loaded)
+        XCTAssertEqual(try loadedText(core), "state")
         XCTAssertTrue(core.pauseCalled)
-        XCTAssertTrue(core.resumeCalled)
-    }
-
-    func testApplyReportsFailureWithoutTrappingWhenLoadThrows() async throws {
-        let (paths, cleanup) = try makeSandboxPaths()
-        defer { cleanup() }
-
-        let gameID = UUID()
-        let quickURL = try SaveStateStore.quickSaveURL(system: .psp, gameID: gameID, paths: paths)
-        try Data("fake-state".utf8).write(to: quickURL)
-
-        let core = RecordingCore()
-        core.loadStateError = EmulatorCoreError.romLoadFailed("corrupt state")
-        let status = await AutoResumeLoader.apply(
-            core: core,
-            system: .psp,
-            gameID: gameID,
-            paths: paths
-        )
-
-        XCTAssertEqual(status, .failed)
-        // Even on failure, the core must be left running (resumed), never stuck paused.
-        XCTAssertTrue(core.resumeCalled)
-    }
-
-    func testApplyLoadsOldestRemainingSlotWhenLatestMissing() async throws {
-        let (paths, cleanup) = try makeSandboxPaths()
-        defer { cleanup() }
-
-        let gameID = UUID()
-        for value in ["older", "newest"] {
-            let staged = try SaveStateStore.stagingSaveURL(system: .gba, gameID: gameID, paths: paths)
-            try Data(value.utf8).write(to: staged)
-            try SaveStateStore.commitStagedQuickSave(staged, system: .gba, gameID: gameID, paths: paths)
-        }
-        let latest = try SaveStateStore.quickSaveURL(
-            system: .gba,
-            gameID: gameID,
-            paths: paths,
-            createDirectory: false
-        )
-        try FileManager.default.removeItem(at: latest)
-
-        let core = RecordingCore(systemID: .gba)
-        let status = await AutoResumeLoader.apply(
-            core: core,
-            system: .gba,
-            gameID: gameID,
-            paths: paths
-        )
-
-        XCTAssertEqual(status, .loaded)
-        XCTAssertTrue(core.loadStateCalled)
-        XCTAssertEqual(try String(contentsOf: XCTUnwrap(core.loadStateURL), encoding: .utf8), "older")
-    }
-
-    func testApplyDoesNotResumeWhenResumeAfterLoadIsFalse() async throws {
-        let (paths, cleanup) = try makeSandboxPaths()
-        defer { cleanup() }
-
-        let gameID = UUID()
-        let quickURL = try SaveStateStore.quickSaveURL(system: .psp, gameID: gameID, paths: paths)
-        try Data("fake-state".utf8).write(to: quickURL)
-
-        let core = RecordingCore()
-        let status = await AutoResumeLoader.apply(
-            core: core,
-            system: .psp,
-            gameID: gameID,
-            paths: paths,
-            resumeAfterLoad: false
-        )
-
-        XCTAssertEqual(status, .loaded)
-        XCTAssertTrue(core.loadStateCalled)
         XCTAssertFalse(core.resumeCalled)
     }
 
-    func testApplyFallsBackToOlderSlotWhenLatestSaveIsCorrupt() async throws {
-        let (paths, cleanup) = try makeSandboxPaths()
-        defer { cleanup() }
+    /// Every state failing to load reports failure without trapping, and keeps the files.
+    func testAllLoadsFailingReportsFailure() async throws {
+        try commit(["state"])
+        let core = RecordingCore()
+        core.loadError = EmulatorCoreError.romLoadFailed("corrupt state")
+        let result = await resume(core)
+        XCTAssertEqual(result, .failed)
+        XCTAssertFalse(SaveStateStore.entries(system: .gba, gameID: gameID, paths: paths).isEmpty)
+    }
 
-        let gameID = UUID()
-        for value in ["older", "corrupt"] {
-            let staged = try SaveStateStore.stagingSaveURL(system: .gba, gameID: gameID, paths: paths)
-            try Data(value.utf8).write(to: staged)
-            try SaveStateStore.commitStagedQuickSave(staged, system: .gba, gameID: gameID, paths: paths)
-        }
+    /// A deleted newest slot falls through to the older one.
+    func testLoadsOlderSlotWhenLatestIsMissing() async throws {
+        try commit(["older", "newest"])
+        let latest = try SaveStateStore.quickSaveURL(system: .gba, gameID: gameID, paths: paths, createDirectory: false)
+        try FileManager.default.removeItem(at: latest)
+        let core = RecordingCore()
+        let result = await resume(core)
+        XCTAssertEqual(result, .loaded)
+        XCTAssertEqual(try loadedText(core), "older")
+    }
 
-        let core = RecordingCore(systemID: .gba)
-        core.loadStateErrorsByPath = { url in
-            (try? String(contentsOf: url, encoding: .utf8)) == "corrupt"
-                ? EmulatorCoreError.romLoadFailed("corrupt state")
-                : nil
-        }
-
-        let status = await AutoResumeLoader.apply(
-            core: core,
-            system: .gba,
-            gameID: gameID,
-            paths: paths
-        )
-
-        XCTAssertEqual(status, .loaded)
-        XCTAssertEqual(try String(contentsOf: XCTUnwrap(core.loadStateURL), encoding: .utf8), "older")
-        let latest = try SaveStateStore.quickSaveURL(
-            system: .gba,
-            gameID: gameID,
-            paths: paths,
-            createDirectory: false
-        )
-        // The unloadable slot is kept, never deleted behind the user's back.
+    /// An unloadable newest slot falls back to the older one and is kept, never deleted behind the player's back.
+    func testFallsBackPastCorruptLatestAndKeepsIt() async throws {
+        try commit(["older", "corrupt"])
+        let latest = try SaveStateStore.quickSaveURL(system: .gba, gameID: gameID, paths: paths, createDirectory: false)
+        let core = RecordingCore()
+        core.failing = [latest.lastPathComponent]
+        let result = await resume(core)
+        XCTAssertEqual(result, .loaded)
+        XCTAssertEqual(try loadedText(core), "older")
         XCTAssertTrue(FileManager.default.fileExists(atPath: latest.path))
     }
 
-    func testApplyPrefersPendingQuickSaveOverOlderCommittedSlot() async throws {
-        let (paths, cleanup) = try makeSandboxPaths()
-        defer { cleanup() }
-
-        let gameID = UUID()
+    /// A pending quick save left by a crash mid-commit is newer than the committed slot, so it wins.
+    func testPrefersPendingQuickSaveOverOlderCommittedSlot() async throws {
         let committed = try SaveStateStore.quickSaveURL(system: .psp, gameID: gameID, paths: paths)
-        try Data("committed".utf8).write(to: committed)
-        try FileManager.default.setAttributes(
-            [.modificationDate: Date(timeIntervalSince1970: 100)],
-            ofItemAtPath: committed.path
-        )
-
-        // Left by a crash after the core finished and before the commit's last rename.
         let pending = committed.deletingLastPathComponent().appendingPathComponent("quick.pending.state")
-        try Data("pending".utf8).write(to: pending)
-        try FileManager.default.setAttributes(
-            [.modificationDate: Date(timeIntervalSince1970: 200)],
-            ofItemAtPath: pending.path
-        )
-
-        let core = RecordingCore()
-        let status = await AutoResumeLoader.apply(
-            core: core,
-            system: .psp,
-            gameID: gameID,
-            paths: paths
-        )
-
-        XCTAssertEqual(status, .loaded)
-        XCTAssertEqual(try String(contentsOf: XCTUnwrap(core.loadStateURL), encoding: .utf8), "pending")
+        for (url, text, time) in [(committed, "committed", 100.0), (pending, "pending", 200.0)] {
+            try Data(text.utf8).write(to: url)
+            try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: time)], ofItemAtPath: url.path)
+        }
+        let core = RecordingCore(systemID: .psp)
+        let result = await resume(core)
+        XCTAssertEqual(result, .loaded)
+        XCTAssertEqual(try loadedText(core), "pending")
     }
 
-    func testApplyAbortsBeforeAttemptingLoadWhenAlreadyStale() async throws {
-        let (paths, cleanup) = try makeSandboxPaths()
-        defer { cleanup() }
-
-        let gameID = UUID()
-        let quickURL = try SaveStateStore.quickSaveURL(system: .psp, gameID: gameID, paths: paths)
-        try Data("fake-state".utf8).write(to: quickURL)
-
+    /// A session already superseded loads nothing and leaves the core paused.
+    func testStaleSessionLoadsNothing() async throws {
+        try commit(["state"])
         let core = RecordingCore()
-        let status = await AutoResumeLoader.apply(
-            core: core,
-            system: .psp,
-            gameID: gameID,
-            paths: paths,
-            resumeAfterLoad: false,
-            shouldContinue: { false }
-        )
-
-        XCTAssertEqual(status, .cancelled)
+        let result = await resume(core, shouldContinue: { false })
+        XCTAssertEqual(result, .cancelled)
         XCTAssertFalse(core.loadStateCalled)
         XCTAssertTrue(core.pauseCalled)
         XCTAssertFalse(core.resumeCalled)
     }
-
-    func testApplySkipsWhenCoreDoesNotSupportSaveStateEvenIfQuickSaveExists() async throws {
-        let (paths, cleanup) = try makeSandboxPaths()
-        defer { cleanup() }
-
-        let gameID = UUID()
-        let quickURL = try SaveStateStore.quickSaveURL(system: .psp, gameID: gameID, paths: paths)
-        try Data("fake-state".utf8).write(to: quickURL)
-
-        let core = RecordingCore()
-        core.supportsSaveState = false
-        let status = await AutoResumeLoader.apply(
-            core: core,
-            system: .psp,
-            gameID: gameID,
-            paths: paths
-        )
-
-        XCTAssertEqual(status, .firstRun)
-        XCTAssertFalse(core.loadStateCalled)
-    }
-
-    // MARK: - Helpers
-
-    private func makeSandboxPaths() throws -> (SavePaths, () -> Void) {
-        let fm = FileManager.default
-        let root = fm.temporaryDirectory.appendingPathComponent("rp-autoresume-\(UUID().uuidString)", isDirectory: true)
-        try fm.createDirectory(at: root, withIntermediateDirectories: true)
-        let paths = SavePaths(fileManager: fm, documentsURL: root)
-        return (paths, { try? fm.removeItem(at: root) })
-    }
 }
-
-private final class RecordingCore: TestEmulatorCore, @unchecked Sendable {
-    let systemID: SystemID
-    let coreName = "RecordingCore"
-    var supportsSaveState = true
-    var supportsFastForward = false
-    private(set) var pauseCalled = false
-    private(set) var resumeCalled = false
-    private(set) var loadStateCalled = false
-    private(set) var loadStateURL: URL?
-    var loadStateError: Error?
-
-    init(systemID: SystemID = .psp) {
-        self.systemID = systemID
-    }
-    func start() {}
-    func pause() { pauseCalled = true }
-    func resume() { resumeCalled = true }
-    func stop() {}
-    func saveState(to url: URL) async throws {}
-    func loadState(from url: URL) async throws {
-        loadStateCalled = true
-        loadStateURL = url
-        if let pathError = loadStateErrorsByPath?(url) {
-            throw pathError
-        }
-        if let loadStateError { throw loadStateError }
-    }
-
-    var loadStateErrorsByPath: ((URL) -> Error?)?
-    func setFastForward(_ enabled: Bool) {}
-}
-
