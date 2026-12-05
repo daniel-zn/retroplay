@@ -2,84 +2,24 @@
 import XCTest
 @testable import RetroPlayCore
 
-/// Library "+" → Saves: scanning picked files and folders, matching saves to games, and
+/// Library "+" -> Saves: scanning picked files and folders, matching saves to games, and
 /// writing them. Every test builds its own fixture tree in a fresh temporary folder.
-final class LibrarySaveImportTests: XCTestCase {
-    private var root: URL!
-    private var pick: URL!
-    private var paths: SavePaths!
-    private let fm = FileManager.default
-
-    override func setUpWithError() throws {
-        root = fm.temporaryDirectory.appendingPathComponent("rp-library-saves-\(UUID().uuidString)", isDirectory: true)
-        pick = root.appendingPathComponent("Pick", isDirectory: true)
-        try fm.createDirectory(at: pick, withIntermediateDirectories: true)
-        paths = SavePaths(fileManager: fm, documentsURL: root.appendingPathComponent("Documents", isDirectory: true))
-        try paths.ensureDirectories(fileManager: fm)
-    }
-
-    override func tearDownWithError() throws {
-        try? fm.removeItem(at: root)
-    }
-
-    // MARK: Fixtures
-
-    private func game(_ file: String, _ system: SystemID, pspID: String? = nil) -> LibraryGame {
-        LibraryGame(
-            displayName: (file as NSString).deletingPathExtension,
-            systemID: system,
-            relativePath: file,
-            pspProductID: pspID
-        )
-    }
-
-    @discardableResult
-    private func file(_ relative: String, size: Int, fill: UInt8 = 0xAB, modified: Date? = nil) throws -> URL {
-        let url = pick.appendingPathComponent(relative)
-        try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try Data(repeating: fill, count: size).write(to: url)
-        if let modified {
-            try fm.setAttributes([.modificationDate: modified], ofItemAtPath: url.path)
-        }
-        return url
-    }
-
-    @discardableResult
-    private func pspSave(_ relative: String, param: Bool = true) throws -> URL {
-        let url = pick.appendingPathComponent(relative, isDirectory: true)
-        try fm.createDirectory(at: url, withIntermediateDirectories: true)
-        if param { try Data("PSF".utf8).write(to: url.appendingPathComponent("PARAM.SFO")) }
-        try Data("DATA".utf8).write(to: url.appendingPathComponent("DATA.BIN"))
-        return url
-    }
-
-    private func plan(_ urls: [URL]? = nil, games: [LibraryGame], limits: SaveScanLimits = SaveScanLimits()) -> SaveImportBatch {
-        let scan = SaveFolderScanner.scan(urls ?? [pick], limits: limits, fileManager: fm)
-        return LibrarySaveImporter().plan(scan, games: games, paths: paths, fileManager: fm)
-    }
-
-    private func item(for game: LibraryGame, in batch: SaveImportBatch) -> SaveImportItem? {
-        batch.items.first { $0.game.id == game.id }
-    }
-
-    private func skipReason(_ suffix: String, in batch: SaveImportBatch) -> String? {
-        batch.skipped.first { $0.name.hasSuffix(suffix) }?.reason
-    }
-
+final class LibrarySaveImportTests: SaveImportTestCase {
     // MARK: RetroArch tree
 
+    /// A RetroArch saves tree matches each core folder to its system, skips save states, and ignores non-saves.
     func testRetroArchSavesTreeMatchesEachCoreFolder() throws {
         let zelda = game("Zelda (USA).gba", .gba)
         let mario = game("Super Mario World (USA).sfc", .snes)
         let mario64 = game("Super Mario 64 (USA).z64", .n64)
         let ff7 = game("Final Fantasy VII (USA).cue", .ps1)
-        try file("saves/mGBA/Zelda (USA).srm", size: 32_768)
-        try file("saves/Snes9x/Super Mario World (USA).srm", size: 2_048)
-        try file("saves/Mupen64Plus-Next/Super Mario 64 (USA).srm", size: SaveFormat.n64CombinedSRMSize)
-        try file("saves/PCSX-ReARMed/Final Fantasy VII (USA).srm", size: 131_072)
-        try file("states/mGBA/Zelda (USA).state", size: 100)
-        try file("states/mGBA/Zelda (USA).state1", size: 100)
-        try file("saves/readme.txt", size: 10)
+        try write("saves/mGBA/Zelda (USA).srm", size: 32_768)
+        try write("saves/Snes9x/Super Mario World (USA).srm", size: 2_048)
+        try write("saves/Mupen64Plus-Next/Super Mario 64 (USA).srm", size: SaveFormat.n64CombinedSRMSize)
+        try write("saves/PCSX-ReARMed/Final Fantasy VII (USA).srm", size: 131_072)
+        try write("states/mGBA/Zelda (USA).state", size: 100)
+        try write("states/mGBA/Zelda (USA).state1", size: 100)
+        try write("saves/readme.txt", size: 10)
 
         let batch = plan(games: [zelda, mario, mario64, ff7])
 
@@ -96,13 +36,14 @@ final class LibrarySaveImportTests: XCTestCase {
 
     // MARK: Names
 
+    /// Save matching normalizes case, region/revision tags, and leading/trailing articles.
     func testMatchesAcrossCaseRegionTagsAndArticles() throws {
         let emerald = game("Pokemon Emerald (USA, Europe).gba", .gba)
         let zelda = game("Legend of Zelda, The - A Link to the Past (USA).sfc", .snes)
         let kirby = game("Kirby.nds", .nds)
-        try file("pokemon emerald (Rev 1).SAV", size: 131_072)
-        try file("The Legend of Zelda - A Link to the Past.srm", size: 8_192)
-        try file("KIRBY.sav", size: 524_288)
+        try write("pokemon emerald (Rev 1).SAV", size: 131_072)
+        try write("The Legend of Zelda - A Link to the Past.srm", size: 8_192)
+        try write("KIRBY.sav", size: 524_288)
 
         let batch = plan(games: [emerald, zelda, kirby])
 
@@ -111,31 +52,32 @@ final class LibrarySaveImportTests: XCTestCase {
         XCTAssertNotNil(item(for: kirby, in: batch), "\(batch.skipped)")
     }
 
+    /// Exact region match wins over a regionless title, and ambiguous matches are skipped with a reason.
     func testExactNameWinsOverRegionlessTitleAndAmbiguityIsReported() throws {
         let usa = game("Zelda (USA).gba", .gba)
         let europe = game("Zelda (Europe).gba", .gba)
-        try file("A/Zelda (Europe).sav", size: 8_192)
-        try file("B/Zelda.sav", size: 8_192)
+        try write("A/Zelda (Europe).sav")
+        try write("B/Zelda.sav")
 
         let batch = plan(games: [usa, europe])
 
         XCTAssertEqual(batch.items.map(\.game.id), [europe.id])
-        let reason = try XCTUnwrap(skipReason("B/Zelda.sav", in: batch))
-        XCTAssertTrue(reason.contains("more than one game"), reason)
+        XCTAssertTrue(try XCTUnwrap(skipReason("B/Zelda.sav", in: batch)).contains("more than one game"))
     }
 
+    /// Distinct titles with shared prefixes do not match each other.
     func testSimilarTitlesDoNotMatchEachOther() throws {
         let kart = game("Mario Kart.sfc", .snes)
         let kart64 = game("Mario Kart 64.z64", .n64)
-        try file("Mario Kart 64.srm", size: SaveFormat.n64CombinedSRMSize)
+        try write("Mario Kart 64.srm", size: SaveFormat.n64CombinedSRMSize)
 
         let batch = plan(games: [kart, kart64])
-
         XCTAssertEqual(batch.items.map(\.game.id), [kart64.id])
     }
 
+    /// Unmatched saves are skipped and reported rather than guessed.
     func testUnmatchedSaveIsReportedNotGuessed() throws {
-        try file("Metroid Fusion.sav", size: 8_192)
+        try write("Metroid Fusion.sav")
         let batch = plan(games: [game("Metroid Zero Mission.gba", .gba)])
         XCTAssertTrue(batch.items.isEmpty)
         XCTAssertTrue(try XCTUnwrap(skipReason("Metroid Fusion.sav", in: batch)).contains("No game"))
@@ -143,75 +85,72 @@ final class LibrarySaveImportTests: XCTestCase {
 
     // MARK: Systems
 
+    /// Save size and extension disambiguate games sharing a title across systems.
     func testSizeAndExtensionPickTheSystem() throws {
         let gbaTetris = game("Tetris.gba", .gba)
         let n64Tetris = game("Tetris.z64", .n64)
-        try file("Tetris.srm", size: SaveFormat.n64CombinedSRMSize)
-
-        let batch = plan(games: [gbaTetris, n64Tetris])
-
-        XCTAssertEqual(batch.items.map(\.game.id), [n64Tetris.id])
+        try write("Tetris.srm", size: SaveFormat.n64CombinedSRMSize)
+        XCTAssertEqual(plan(games: [gbaTetris, n64Tetris]).items.map(\.game.id), [n64Tetris.id])
     }
 
+    /// A core folder hint settles ambiguity when two systems could accept the same save size.
     func testFolderHintSettlesASaveTwoSystemsCouldRead() throws {
         let nes = game("Tetris.nes", .nes)
         let gba = game("Tetris.gba", .gba)
-        try file("saves/Nestopia/Tetris.srm", size: 8_192)
-        try file("loose/Tetris.srm", size: 8_192)
+        try write("saves/Nestopia/Tetris.srm")
+        try write("loose/Tetris.srm")
 
         let batch = plan(games: [nes, gba])
-
         XCTAssertEqual(batch.items.map(\.game.id), [nes.id])
         XCTAssertTrue(try XCTUnwrap(skipReason("loose/Tetris.srm", in: batch)).contains("more than one game"))
     }
 
+    /// An embedded ROM extension in the save filename selects the matching system.
     func testRomExtensionInSaveNamePicksTheSystem() throws {
         let nes = game("Tetris.nes", .nes)
         let gba = game("Tetris.gba", .gba)
-        try file("Tetris.gba.sav", size: 8_192)
-
-        let batch = plan(games: [nes, gba])
-
-        XCTAssertEqual(batch.items.map(\.game.id), [gba.id])
+        try write("Tetris.gba.sav")
+        XCTAssertEqual(plan(games: [nes, gba]).items.map(\.game.id), [gba.id])
     }
 
+    /// Saves with invalid byte sizes are skipped with the owning system's size error.
     func testWrongSizeIsSkippedWithTheSystemsRule() throws {
-        try file("Zelda.sav", size: 1_000)
-        try file("Mario.srm", size: 512)
+        try write("Zelda.sav", size: 1_000)
+        try write("Mario.srm", size: 512)
         let batch = plan(games: [game("Zelda.gba", .gba), game("Mario.z64", .n64)])
-
         XCTAssertTrue(batch.items.isEmpty)
         XCTAssertEqual(skipReason("Zelda.sav", in: batch), SaveGameImportError.invalidSize(system: .gba, bytes: 1_000).localizedDescription)
         XCTAssertEqual(skipReason("Mario.srm", in: batch), SaveGameImportError.invalidSize(system: .n64, bytes: 512).localizedDescription)
     }
 
+    /// RetroArch #RZIP-compressed saves are detected and skipped with the compression error.
     func testRzipCompressedSaveIsSkipped() throws {
-        let url = try file("Zelda.srm", size: 32_768)
         var data = Data("#RZIPv\u{1}#".utf8)
+        XCTAssertTrue(SaveGameImporter.looksRzipCompressed(data))
         data.append(Data(count: 32_768 - data.count))
-        try data.write(to: url)
+        try write("Zelda.srm", data: data)
 
         let batch = plan(games: [game("Zelda.gba", .gba)])
-
         XCTAssertTrue(batch.items.isEmpty)
         XCTAssertEqual(skipReason("Zelda.srm", in: batch), SaveGameImportError.compressedRetroArchSave.localizedDescription)
     }
 
+    /// Loose N64 EEPROM files plan into the combined save item with their part listed.
     func testLooseN64FilesAreImportedIntoTheCombinedSave() throws {
-        try file("Mario.eep", size: 512)
+        try write("Mario.eep", size: 512)
         let mario = game("Mario.z64", .n64)
         let batch = plan(games: [mario])
         XCTAssertEqual(item(for: mario, in: batch)?.addedParts, ["EEPROM"], "\(batch.skipped)")
     }
 
+    /// PS1 memory cards accept DuckStation _1.mcd names and reject wrong-sized .mcr cards.
     func testPS1MemoryCardsIncludingDuckStationSlotNames() throws {
         let crash = game("Crash Bandicoot (USA).cue", .ps1)
         let spyro = game("Spyro the Dragon (USA).cue", .ps1)
-        try file("memcards/Crash Bandicoot (USA)_1.mcd", size: 131_072)
-        try file("memcards/Spyro the Dragon (USA).mcr", size: 8_192)
+        try write("memcards/Crash Bandicoot (USA)_1.mcd", size: 131_072)
+        try write("memcards/Spyro the Dragon (USA).mcr", size: 8_192)
 
         let batch = plan(games: [crash, spyro])
-
         XCTAssertEqual(batch.items.map(\.game.id), [crash.id])
         XCTAssertEqual(
             skipReason("Spyro the Dragon (USA).mcr", in: batch),
@@ -221,6 +160,7 @@ final class LibrarySaveImportTests: XCTestCase {
 
     // MARK: PSP
 
+    /// PSP SAVEDATA folders match by product ID, hold missing-game saves separately, and reject slots without PARAM.SFO.
     func testPSPSavedataFoldersMatchByProductID() throws {
         let gow = game("God of War.iso", .psp, pspID: "UCUS98737")
         try pspSave("PSP/SAVEDATA/UCUS98737DATA00")
@@ -235,10 +175,8 @@ final class LibrarySaveImportTests: XCTestCase {
             ["UCUS98737DATA00", "UCUS98737SYSTEM"]
         )
         XCTAssertTrue(batch.items.filter { !$0.forMissingGame }.allSatisfy { $0.game.id == gow.id })
-        // A game not in the library: kept under its own name, for when it's added.
         XCTAssertEqual(batch.forMissingGames.map(\.plan.destinationURL.lastPathComponent), ["ULUS10041DATA00"])
         XCTAssertTrue(try XCTUnwrap(skipReason("UCUS98737DATA01", in: batch)).hasPrefix(SaveGameImportError.missingPSPMetadata.localizedDescription))
-        // The slot's own files aren't looked at as loose saves.
         XCTAssertFalse(batch.skipped.contains { $0.name.hasSuffix("DATA.BIN") })
     }
 
@@ -249,48 +187,44 @@ final class LibrarySaveImportTests: XCTestCase {
         try pspSave("PSP/SAVEDATA/ULUS1004101")
         try pspSave("PSP/SAVEDATA/ULUS10041DATA00")
 
-        let batch = plan(games: [short, long])
-
-        let owners = Dictionary(uniqueKeysWithValues: batch.items.map { ($0.plan.destinationURL.lastPathComponent, $0.game.id) })
+        let owners = Dictionary(uniqueKeysWithValues: plan(games: [short, long]).items.map { ($0.plan.destinationURL.lastPathComponent, $0.game.id) })
         XCTAssertEqual(owners, ["ULUS1004101": long.id, "ULUS10041DATA00": short.id])
     }
 
+    /// Directly picking a PSP slot folder and a loose save file imports both.
     func testPickedSlotFolderAndFileDirectly() throws {
         let gow = game("God of War.iso", .psp, pspID: "UCUS98737")
         let zelda = game("Zelda.gba", .gba)
         let slot = try pspSave("UCUS98737DATA00")
-        let save = try file("Zelda.sav", size: 8_192)
-
-        let batch = plan([slot, save], games: [gow, zelda])
-
-        XCTAssertEqual(Set(batch.items.map(\.game.id)), [gow.id, zelda.id])
+        let save = try write("Zelda.sav")
+        XCTAssertEqual(Set(plan([slot, save], games: [gow, zelda]).items.map(\.game.id)), [gow.id, zelda.id])
     }
 
     // MARK: Duplicates and existing saves
 
+    /// When two saves match one game, the newer file wins and the older copy is reported as skipped.
     func testNewestCopyOfTheSameSaveWins() throws {
         let zelda = game("Zelda.gba", .gba)
         let now = Date()
-        try file("old/Zelda.sav", size: 8_192, fill: 1, modified: now.addingTimeInterval(-3_600))
-        try file("new/Zelda.srm", size: 8_192, fill: 2, modified: now)
+        try write("old/Zelda.sav", fill: 1, modified: now.addingTimeInterval(-3_600))
+        try write("new/Zelda.srm", fill: 2, modified: now)
 
         let batch = plan(games: [zelda])
-
         XCTAssertEqual(batch.items.count, 1)
         XCTAssertEqual(batch.items.first?.sourceName, "Pick/new/Zelda.srm")
         XCTAssertTrue(try XCTUnwrap(skipReason("old/Zelda.sav", in: batch)).contains("newer"))
     }
 
+    /// Byte-identical existing saves are reported as already up to date while differing saves plan as replacements.
     func testIdenticalExistingSaveIsAlreadyUpToDate() throws {
         let zelda = game("Zelda.gba", .gba)
         let mario = game("Mario.gba", .gba)
-        try file("Zelda.sav", size: 8_192, fill: 7)
-        try file("Mario.sav", size: 8_192, fill: 7)
+        try write("Zelda.sav", fill: 7)
+        try write("Mario.sav", fill: 7)
         try Data(repeating: 7, count: 8_192).write(to: paths.sramURL(forRelativeROMPath: zelda.relativePath))
         try Data(repeating: 9, count: 8_192).write(to: paths.sramURL(forRelativeROMPath: mario.relativePath))
 
         let batch = plan(games: [zelda, mario])
-
         XCTAssertEqual(batch.items.map(\.game.id), [mario.id])
         XCTAssertTrue(batch.items[0].replacesExisting)
         XCTAssertEqual(batch.replacements.count, 1)
@@ -299,23 +233,24 @@ final class LibrarySaveImportTests: XCTestCase {
 
     // MARK: Junk and limits
 
+    /// Archives and iCloud placeholders are skipped with guidance, while hidden folders and .DS_Store are ignored.
     func testArchivesHiddenFilesAndICloudPlaceholders() throws {
-        try file("saves.zip", size: 100)
-        try file(".hidden/Zelda.sav", size: 8_192)
-        try file("cloud/.Zelda.sav.icloud", size: 100)
-        try file("cloud/.DS_Store", size: 10)
+        try write("saves.zip", size: 100)
+        try write(".hidden/Zelda.sav")
+        try write("cloud/.Zelda.sav.icloud", size: 100)
+        try write("cloud/.DS_Store", size: 10)
 
         let batch = plan(games: [game("Zelda.gba", .gba)])
-
         XCTAssertTrue(batch.items.isEmpty)
         XCTAssertTrue(try XCTUnwrap(skipReason("saves.zip", in: batch)).contains("unzip"))
         XCTAssertTrue(try XCTUnwrap(skipReason("cloud/Zelda.sav", in: batch)).contains("iCloud"))
         XCTAssertFalse(batch.skipped.contains { $0.name.contains(".hidden") })
     }
 
+    /// Deeply nested saves are found within the default depth limit and marked truncated when exceeding a custom limit.
     func testDeepNestingIsFoundWithinTheDepthLimit() throws {
         let zelda = game("Zelda.gba", .gba)
-        try file("a/b/c/d/e/Zelda.sav", size: 8_192)
+        try write("a/b/c/d/e/Zelda.sav")
 
         XCTAssertNotNil(item(for: zelda, in: plan(games: [zelda])))
         let shallow = plan(games: [zelda], limits: SaveScanLimits(maxDepth: 3))
@@ -323,22 +258,19 @@ final class LibrarySaveImportTests: XCTestCase {
         XCTAssertTrue(shallow.truncated)
     }
 
+    /// Scanning a folder with more entries than maxEntries stops cleanly and flags truncation.
     func testHugeFolderStopsAtTheEntryLimit() throws {
-        for index in 0..<400 {
-            try file("junk/\(index / 50)/file\(index).bin", size: 1)
-        }
-        try file("Zelda.sav", size: 8_192)
+        for index in 0..<400 { try write("junk/\(index / 50)/file\(index).bin", size: 1) }
+        try write("Zelda.sav")
 
         let scan = SaveFolderScanner.scan([pick], limits: SaveScanLimits(maxEntries: 100), fileManager: fm)
-
         XCTAssertTrue(scan.truncated)
         XCTAssertLessThanOrEqual(scan.ignoredFiles, 100)
     }
 
+    /// Scanning stops once maxCandidates saves are collected and flags truncation.
     func testCandidateLimitStopsTheScan() throws {
-        for index in 0..<20 {
-            try file("Game\(index).sav", size: 8_192)
-        }
+        for index in 0..<20 { try write("Game\(index).sav") }
         let scan = SaveFolderScanner.scan([pick], limits: SaveScanLimits(maxCandidates: 5), fileManager: fm)
         XCTAssertEqual(scan.candidates.count, 5)
         XCTAssertTrue(scan.truncated)
@@ -346,14 +278,15 @@ final class LibrarySaveImportTests: XCTestCase {
 
     // MARK: Commit
 
+    /// Commit respects replaceExisting=false to keep existing saves and replaceExisting=true to overwrite them.
     func testCommitKeepsOrReplacesExistingSaves() throws {
         let zelda = game("Zelda.gba", .gba)
         let mario = game("Mario.gba", .gba)
         let zeldaDest = paths.sramURL(forRelativeROMPath: zelda.relativePath)
         let marioDest = paths.sramURL(forRelativeROMPath: mario.relativePath)
         try Data(repeating: 1, count: 8_192).write(to: zeldaDest)
-        try file("Zelda.sav", size: 8_192, fill: 2)
-        try file("Mario.sav", size: 8_192, fill: 3)
+        try write("Zelda.sav", fill: 2)
+        try write("Mario.sav", fill: 3)
         let batch = plan(games: [zelda, mario])
         let importer = LibrarySaveImporter()
 
@@ -369,43 +302,39 @@ final class LibrarySaveImportTests: XCTestCase {
         XCTAssertTrue(replace.failed.isEmpty)
     }
 
+    /// Imported games stay marked for fresh boot until a quick save newer than the import is written.
     func testImportedGamesBootFreshUntilANewerQuickSave() throws {
         let zelda = game("Zelda.gba", .gba)
         let mario = game("Mario.gba", .gba)
-        // A quick save from before the import: it holds the old save in memory.
-        let quick = SaveStateStore.quickSaveDirectory(system: .gba, gameID: zelda.id, paths: paths)
-        try fm.createDirectory(at: quick, withIntermediateDirectories: true)
         let old = try SaveStateStore.quickSaveURL(system: .gba, gameID: zelda.id, paths: paths)
         try Data([1]).write(to: old)
         try fm.setAttributes([.modificationDate: Date().addingTimeInterval(-60)], ofItemAtPath: old.path)
-        try file("Zelda.sav", size: 8_192)
+        try write("Zelda.sav")
 
         _ = LibrarySaveImporter().commit(plan(games: [zelda, mario]), replaceExisting: false, paths: paths, fileManager: fm)
 
-        // Still fresh on a second launch: the first fresh session may have died before saving.
         XCTAssertTrue(FreshBoot.isPending(zelda.id, system: .gba, paths: paths, fileManager: fm))
         XCTAssertTrue(FreshBoot.isPending(zelda.id, system: .gba, paths: paths, fileManager: fm))
         XCTAssertFalse(FreshBoot.isPending(mario.id, system: .gba, paths: paths, fileManager: fm))
-        // Leaving the fresh session writes a newer quick save: resuming is safe again.
         try Data([2]).write(to: old)
         try fm.setAttributes([.modificationDate: Date().addingTimeInterval(5)], ofItemAtPath: old.path)
         XCTAssertFalse(FreshBoot.isPending(zelda.id, system: .gba, paths: paths, fileManager: fm))
-        // Kept: automatic resume still never falls back to a state from before the import.
         XCTAssertNotNil(FreshBoot.importDate(zelda.id, paths: paths))
     }
 
+    /// Importing a PSP save marks every library copy sharing that PSP product ID for fresh boot.
     func testEveryCopyOfAPSPGameBootsFresh() throws {
         let iso = game("God of War.iso", .psp, pspID: "UCUS98737")
         let cso = game("God of War.cso", .psp, pspID: "UCUS98737")
         try pspSave("SAVEDATA/UCUS98737DATA00")
 
         let outcome = LibrarySaveImporter().commit(plan(games: [iso, cso]), replaceExisting: false, paths: paths, fileManager: fm)
-
         XCTAssertEqual(outcome.imported.count, 1)
         XCTAssertTrue(FreshBoot.isPending(iso.id, system: .psp, paths: paths, fileManager: fm))
         XCTAssertTrue(FreshBoot.isPending(cso.id, system: .psp, paths: paths, fileManager: fm))
     }
 
+    /// Game launches are blocked during scanning, reviewing, and committing, and writes are blocked while a game is open.
     func testNoGameStartsWhileSavesAreBeingImported() {
         XCTAssertTrue(SaveImportPhase.idle.allowsLaunchingGames)
         for phase in [SaveImportPhase.scanning, .reviewing, .committing] {
@@ -415,6 +344,7 @@ final class LibrarySaveImportTests: XCTestCase {
         XCTAssertTrue(SaveImportPhase.mayWrite(gameOpen: false))
     }
 
+    /// Replacing an existing PSP SAVEDATA folder removes old files and installs the imported slot contents.
     func testCommitReplacesPSPSlotFolder() throws {
         let gow = game("God of War.iso", .psp, pspID: "UCUS98737")
         let existing = paths.pspSavedataDirectory.appendingPathComponent("UCUS98737DATA00", isDirectory: true)
@@ -425,7 +355,6 @@ final class LibrarySaveImportTests: XCTestCase {
         let batch = plan(games: [gow])
         XCTAssertEqual(batch.replacements.count, 1)
         let outcome = LibrarySaveImporter().commit(batch, replaceExisting: true, paths: paths, fileManager: fm)
-
         XCTAssertEqual(outcome.imported.count, 1)
         XCTAssertTrue(fm.fileExists(atPath: existing.appendingPathComponent("PARAM.SFO").path))
         XCTAssertFalse(fm.fileExists(atPath: existing.appendingPathComponent("OLD.BIN").path))
@@ -433,6 +362,7 @@ final class LibrarySaveImportTests: XCTestCase {
 
     // MARK: Pieces
 
+    /// Title normalization strips tags/diacritics, normalizes ampersands, and moves trailing articles.
     func testNormalizedTitle() {
         XCTAssertEqual(TitleIndex.normalizedTitle("Legend of Zelda, The - A Link to the Past (USA) [!]"), "the legend of zelda a link to the past")
         XCTAssertEqual(TitleIndex.normalizedTitle("Pokémon - Émeraude (France)"), "pokemon emeraude")
@@ -440,6 +370,7 @@ final class LibrarySaveImportTests: XCTestCase {
         XCTAssertEqual(TitleIndex.normalizedTitle("(Demo)"), "")
     }
 
+    /// Save-state extensions are recognized without misclassifying battery save or unrelated extensions.
     func testSaveStateExtensions() {
         for ext in ["state", "state1", "state9", "auto", "ss0", "ppst"] {
             XCTAssertTrue(SaveImportContentTypes.isSaveStateExtension(ext), ext)
@@ -449,6 +380,7 @@ final class LibrarySaveImportTests: XCTestCase {
         }
     }
 
+    /// SaveFormat and SavePaths agree on battery save destinations for every supported system.
     func testSaveDestinations() {
         let saves = paths.savesDirectory.path
         let expected: [(SystemID, String, String)] = [
@@ -472,9 +404,9 @@ final class LibrarySaveImportTests: XCTestCase {
         XCTAssertEqual(SaveFormat.n64CombinedSRMSize, 296_960)
     }
 
+    /// In-game import keeps wider legacy PS1 rules while folder scan requires a 128 KiB memory card.
     func testInGameImportKeepsItsWiderRulesButTheScanDoesNot() throws {
-        // Picked for this game in-game: taken, as before. Found in a folder: not a 128 KiB card.
-        let card = try file("FF7.mcr", size: 8_192)
+        let card = try write("FF7.mcr")
         let ff7 = game("FF7.cue", .ps1)
         XCTAssertNoThrow(try SaveGameImporter().planImport(from: card, for: ff7, paths: paths, fileManager: fm))
         XCTAssertTrue(plan(games: [ff7]).items.isEmpty)

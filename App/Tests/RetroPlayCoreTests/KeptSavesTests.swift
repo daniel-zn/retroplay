@@ -58,6 +58,7 @@ final class KeptSavesTests: XCTestCase {
 
     // MARK: In-game import
 
+    /// In-game save import accepts a save named with its full No-Intro region tag.
     func testInGameImportTakesTheSaveUnderItsFullNoIntroName() throws {
         let save = try write("Classic NES Series - Pac-Man (USA, Europe).srm", eeprom())
         let game = LibraryGame(displayName: "Pac-Man", systemID: .gba, relativePath: "Classic NES Series - Pac-Man.gba")
@@ -67,6 +68,7 @@ final class KeptSavesTests: XCTestCase {
         XCTAssertEqual(plan.destinationURL, paths.batterySaveURL(for: game))
     }
 
+    /// In-game save import refuses a save belonging to a different game.
     func testInGameImportStillRefusesAnotherGamesSave() throws {
         let save = try write("Classic NES Series - Donkey Kong (USA, Europe).srm", eeprom())
         let game = LibraryGame(displayName: "Pac-Man", systemID: .gba, relativePath: "Classic NES Series - Pac-Man.gba")
@@ -76,6 +78,7 @@ final class KeptSavesTests: XCTestCase {
 
     // MARK: Kept until the game is added
 
+    /// A save imported for a game not yet in the library is kept and listed with system and size.
     func testSaveForAGameNotInTheLibraryIsKeptAndListed() throws {
         try write("GBA/Classic NES Series - Pac-Man/2026-10-30/Classic NES Series - Pac-Man (USA, Europe).srm", eeprom())
 
@@ -90,6 +93,7 @@ final class KeptSavesTests: XCTestCase {
         XCTAssertEqual(kept.first?.bytes, 8_192)
     }
 
+    /// A kept save attaches automatically when its game is added and appears in the pause menu.
     func testKeptSaveAttachesWhenItsGameIsAddedAndShowsInThePauseMenu() throws {
         try write("GBA/Classic NES Series - Pac-Man/2026-10-30/Classic NES Series - Pac-Man (USA, Europe).srm", eeprom())
         _ = importSaves(games: [])
@@ -102,6 +106,7 @@ final class KeptSavesTests: XCTestCase {
         XCTAssertTrue(KeptSaves.list(games: store.games, paths: paths, fileManager: fm).isEmpty)
     }
 
+    /// Adding an unrelated game does not attach another game's kept save.
     func testKeptSaveIsNotAttachedToAnotherGame() throws {
         try write("GBA/Classic NES Series - Pac-Man (USA, Europe).srm", eeprom())
         _ = importSaves(games: [])
@@ -112,6 +117,7 @@ final class KeptSavesTests: XCTestCase {
         XCTAssertEqual(KeptSaves.list(games: [game], paths: paths, fileManager: fm).count, 1)
     }
 
+    /// Adding a game that already has its own battery save leaves it untouched rather than replacing it with a kept save.
     func testKeptSaveDoesNotReplaceTheGamesOwnSave() throws {
         try write("GBA/Pac-Man (USA).srm", eeprom())
         _ = importSaves(games: [])
@@ -124,6 +130,7 @@ final class KeptSavesTests: XCTestCase {
         XCTAssertEqual(KeptSaves.list(games: [], paths: paths, fileManager: fm).count, 1)
     }
 
+    /// A save with no system hint is skipped with a reason explaining why.
     func testSaveWithNoSystemHintIsSkippedWithAReason() throws {
         try write("Some Game.srm", Data(repeating: 0, count: 8_192))
 
@@ -133,6 +140,7 @@ final class KeptSavesTests: XCTestCase {
         XCTAssertTrue(try XCTUnwrap(batch.skipped.first?.reason).contains("which system"))
     }
 
+    /// Deleting a kept save removes it from the kept-saves listing.
     func testDeletingAKeptSave() throws {
         try write("SNES/Chrono Trigger (USA).srm", Data(repeating: 0, count: 8_192))
         _ = importSaves(games: [])
@@ -146,33 +154,9 @@ final class KeptSavesTests: XCTestCase {
 
     // MARK: PSP
 
-    /// A PARAM.SFO with TITLE and SAVEDATA_DIRECTORY, as a PSP save slot has.
-    private func paramSFO(title: String, directory: String) -> Data {
-        let entries: [(String, Data)] = [
-            ("SAVEDATA_DIRECTORY", Data(directory.utf8) + Data([0])),
-            ("TITLE", Data(title.utf8) + Data([0])),
-        ]
-        var keys = Data()
-        var values = Data()
-        var table = Data()
-        for (key, value) in entries {
-            func le16(_ v: Int) -> Data { Data([UInt8(v & 0xFF), UInt8(v >> 8)]) }
-            func le32(_ v: Int) -> Data { Data((0..<4).map { UInt8((v >> ($0 * 8)) & 0xFF) }) }
-            table += le16(keys.count) + Data([0x04, 0x02]) + le32(value.count) + le32(value.count) + le32(values.count)
-            keys += Data(key.utf8) + Data([0])
-            values += value
-        }
-        while keys.count % 4 != 0 { keys.append(0) }
-        func le32(_ v: Int) -> Data { Data((0..<4).map { UInt8((v >> ($0 * 8)) & 0xFF) }) }
-        let keyOffset = 20 + table.count
-        let valueOffset = keyOffset + keys.count
-        return Data([0x00, 0x50, 0x53, 0x46, 0x01, 0x01, 0x00, 0x00])
-            + le32(keyOffset) + le32(valueOffset) + le32(entries.count) + table + keys + values
-    }
-
     /// A save slot's PARAM.SFO handed over as a slice of a larger Data reads the same TITLE (invariant D9).
     func testParamSFOTitleFromSlicedData() {
-        let sfo = paramSFO(title: "Test Game", directory: "ULUS10041DATA00")
+        let sfo = DiscImageFixtures.makeParamSFO(entries: [("SAVEDATA_DIRECTORY", "ULUS10041DATA00"), ("TITLE", "Test Game")])
         let padded = Data(repeating: 0xEE, count: 37) + sfo + Data(repeating: 0xEE, count: 5)
         let slice = padded[37..<(37 + sfo.count)]
         XCTAssertNotEqual(slice.startIndex, 0)
@@ -180,10 +164,12 @@ final class KeptSavesTests: XCTestCase {
         XCTAssertEqual(PSPParamSFO.title(from: slice), "Test Game")
     }
 
+    /// A kept PSP save is listed by its PARAM.SFO title and attaches once the matching game is present.
     func testKeptPSPSaveIsListedByItsTitleAndShowsForItsGame() throws {
         let slot = pick.appendingPathComponent("SAVEDATA/ULUS10041DATA00", isDirectory: true)
         try fm.createDirectory(at: slot, withIntermediateDirectories: true)
-        try paramSFO(title: "Test Game", directory: "ULUS10041DATA00").write(to: slot.appendingPathComponent("PARAM.SFO"))
+        try DiscImageFixtures.makeParamSFO(entries: [("SAVEDATA_DIRECTORY", "ULUS10041DATA00"), ("TITLE", "Test Game")])
+            .write(to: slot.appendingPathComponent("PARAM.SFO"))
         try Data("DATA".utf8).write(to: slot.appendingPathComponent("DATA.BIN"))
 
         let (batch, outcome) = importSaves(games: [])
