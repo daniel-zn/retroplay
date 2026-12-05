@@ -7,7 +7,7 @@ final class SaveGameImporterTests: SaveImportTestCase {
     private let importer = SaveGameImporter()
 
     private func sampleGame(system: SystemID, name: String) -> LibraryGame {
-        let ext = system.supportedExtensions.first ?? "rom"
+        let ext = system.fileExtensions.sorted().first ?? "rom"
         return LibraryGame(displayName: name, systemID: system, relativePath: "\(name).\(ext)")
     }
 

@@ -5,20 +5,14 @@ import XCTest
 @MainActor
 final class LibraryStoreLoadTests: XCTestCase {
     private let fm = FileManager.default
-    private var root: URL!
-    private var documents: URL!
-    private var support: URL!
-
-    override func setUpWithError() throws {
-        root = fm.temporaryDirectory.appendingPathComponent("rp-load-\(UUID().uuidString)", isDirectory: true)
-        documents = root.appendingPathComponent("Documents", isDirectory: true)
-        support = root.appendingPathComponent("Support", isDirectory: true)
-        try fm.createDirectory(at: root, withIntermediateDirectories: true)
-    }
-
-    override func tearDownWithError() throws {
-        try? fm.removeItem(at: root)
-    }
+    private lazy var root: URL = {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("rp-load-\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: url) }
+        return url
+    }()
+    private var documents: URL { root.appendingPathComponent("Documents", isDirectory: true) }
+    private var support: URL { root.appendingPathComponent("Support", isDirectory: true) }
 
     private func writeLibrary(_ games: [LibraryGame]) throws {
         let encoder = JSONEncoder()
