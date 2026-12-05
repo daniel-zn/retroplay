@@ -131,19 +131,25 @@ public final class LibraryStore: ObservableObject {
         }
         do {
             let data = try Data(contentsOf: libraryFileURL)
-            // Row by row: one row this build can't read (a system from a newer build) must not
-            // empty the library. It is kept as written and saved back unchanged (invariant P1).
-            guard let rows = try JSONSerialization.jsonObject(with: data) as? [Any] else {
-                throw CocoaError(.fileReadCorruptFile)
-            }
             var loaded: [LibraryGame] = []
             unreadableRows = []
-            for row in rows {
-                let rowData = try JSONSerialization.data(withJSONObject: row)
-                if let game = try? decoder.decode(LibraryGame.self, from: rowData) {
-                    loaded.append(game)
-                } else {
-                    unreadableRows.append(rowData)
+            if let all = try? decoder.decode([LibraryGame].self, from: data) {
+                // Every row reads (the usual case): one pass, half the time of row by row.
+                loaded = all
+            } else {
+                // Row by row: one row this build can't read (a system from a newer build) must
+                // not empty the library. It is kept as written and saved back unchanged
+                // (invariant P1).
+                guard let rows = try JSONSerialization.jsonObject(with: data) as? [Any] else {
+                    throw CocoaError(.fileReadCorruptFile)
+                }
+                for row in rows {
+                    let rowData = try JSONSerialization.data(withJSONObject: row)
+                    if let game = try? decoder.decode(LibraryGame.self, from: rowData) {
+                        loaded.append(game)
+                    } else {
+                        unreadableRows.append(rowData)
+                    }
                 }
             }
             if !unreadableRows.isEmpty {
@@ -838,16 +844,16 @@ public final class LibraryStore: ObservableObject {
             span.end()
         }
 
-        // The disk reads run off the main thread; only the bookkeeping comes back to it.
-        let folder = gamesDirectoryURL
-        let files = games.map { ($0.id, absoluteURL(for: $0).path) }
+        // The disk reads and the matching of names run off the main thread; only new files
+        // (usually none) come back to it.
+        let paths = savePaths
+        let rows = games.map { ($0.id, $0.relativePath) }
         let scan = await Task.detached(priority: .utility) {
-            Self.scanGamesFolder(folder, files: files)
+            Self.scanGamesFolder(paths: paths, rows: rows)
         }.value
 
         let found = newGamesFolderFiles(scan)
         if !found.isEmpty {
-            let paths = savePaths
             let importer = importer
             let entries = await Task.detached(priority: .utility) {
                 Self.makeScannedEntries(found, paths: paths, importer: importer)
@@ -870,25 +876,30 @@ public final class LibraryStore: ObservableObject {
     }
 
     struct GamesFolderScan: Sendable {
-        /// Top-level names, hidden files left out.
-        var names: [String] = []
-        /// Track files the top-level .cue sheets name (they belong to that sheet's game).
-        var cueTracks: Set<String> = []
+        /// Top-level names no library row had at the scan (hidden files and the track files
+        /// a top-level .cue sheet names left out), sorted.
+        var untracked: [String] = []
+        /// Every top-level name's base name, for renaming a clash.
+        var onDiskBases: Set<String> = []
         var images: [(url: URL, modified: Date)] = []
         /// Games whose file is gone.
         var missing: Set<UUID> = []
     }
 
-    nonisolated static func scanGamesFolder(_ folder: URL, files: [(UUID, String)]) -> GamesFolderScan {
+    nonisolated static func scanGamesFolder(paths: SavePaths, rows: [(UUID, String)]) -> GamesFolderScan {
         let fileManager = FileManager.default
+        let folder = paths.gamesDirectory
         var scan = GamesFolderScan()
-        scan.names = ((try? fileManager.contentsOfDirectory(atPath: folder.path)) ?? []).filter { !$0.hasPrefix(".") }
-        scan.cueTracks = Set(scan.names
+        let names = ((try? fileManager.contentsOfDirectory(atPath: folder.path)) ?? []).filter { !$0.hasPrefix(".") }
+        let cueTracks = Set(names
             .filter { ($0 as NSString).pathExtension.lowercased() == "cue" }
             .flatMap { CueSheet.referencedFiles(at: folder.appendingPathComponent($0)) }
             .map { $0.lowercased() })
+        let known = Set(rows.map { $0.1.lowercased() })
+        scan.untracked = names.filter { !known.contains($0.lowercased()) && !cueTracks.contains($0.lowercased()) }.sorted()
+        scan.onDiskBases = Set(names.map { GameArtifactCleanup.baseName(of: $0) })
         scan.images = CustomCovers.imagesInGamesFolder(folder, fileManager: fileManager)
-        scan.missing = Set(files.filter { !fileManager.fileExists(atPath: $0.1) }.map(\.0))
+        scan.missing = Set(rows.filter { !fileManager.fileExists(atPath: paths.gameROMURL(forRelativePath: $0.1).path) }.map(\.0))
         return scan
     }
 
@@ -926,19 +937,18 @@ public final class LibraryStore: ObservableObject {
 
     /// Lists untracked top-level ROMs, renames base-name clashes, and reserves the final names.
     private func newGamesFolderFiles(_ scan: GamesFolderScan) -> [ImportJob] {
-        let visible = scan.names, cueTracks = scan.cueTracks
+        guard !scan.untracked.isEmpty else { return [] }
+        // Rows added while the scan ran (an import) count too.
         let known = Set(games.map { $0.relativePath.lowercased() })
         var taken = Set(games.map { GameArtifactCleanup.baseName(of: $0.relativePath) })
         for name in reservedFileNames {
             taken.insert(GameArtifactCleanup.baseName(of: name))
         }
-        let onDiskBases = Set(visible.map { GameArtifactCleanup.baseName(of: $0) })
+        let onDiskBases = scan.onDiskBases
 
         var jobs: [ImportJob] = []
-        for name in visible.sorted() {
-            guard !known.contains(name.lowercased()), !reservedFileNames.contains(name),
-                  !cueTracks.contains(name.lowercased())
-            else { continue }
+        for name in scan.untracked {
+            guard !known.contains(name.lowercased()), !reservedFileNames.contains(name) else { continue }
             let ext = (name as NSString).pathExtension.lowercased()
             let url = gamesDirectoryURL.appendingPathComponent(name)
             var isDir: ObjCBool = false
