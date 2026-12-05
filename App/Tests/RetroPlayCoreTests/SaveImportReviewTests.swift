@@ -69,7 +69,8 @@ final class SaveImportReviewTests: XCTestCase {
         let newer = try SaveStateStore.quickSaveURL(system: .n64, gameID: target.id, paths: paths)
         try Data([2]).write(to: newer)
         try setDate(newer, Date(timeIntervalSince1970: 200))
-        let core = FallbackCore(failing: newer.lastPathComponent)
+        let core = RecordingCore(systemID: .n64)
+        core.failing = [newer.lastPathComponent]
 
         let status = await AutoResumeLoader.apply(core: core, system: .n64, gameID: target.id, paths: paths, notBefore: imported)
 
@@ -327,25 +328,3 @@ private final class FailingMoveFileManager: FileManager, @unchecked Sendable {
     }
 }
 
-/// Loads any state except the one named `failing`.
-private final class FallbackCore: TestEmulatorCore, @unchecked Sendable {
-    let systemID = SystemID.n64
-    let coreName = "FallbackCore"
-    let supportsSaveState = true
-    let supportsFastForward = false
-    private let failing: String
-    private(set) var loaded: URL?
-
-    init(failing: String) { self.failing = failing }
-
-    func start() {}
-    func pause() {}
-    func resume() {}
-    func stop() {}
-    func saveState(to url: URL) async throws {}
-    func setFastForward(_ enabled: Bool) {}
-    func loadState(from url: URL) async throws {
-        if url.lastPathComponent == failing { throw CocoaError(.fileReadCorruptFile) }
-        loaded = url
-    }
-}

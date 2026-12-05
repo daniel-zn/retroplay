@@ -66,9 +66,9 @@ public struct PlayView: View {
     @State private var saveEntries: [SaveStateStore.Entry] = []
     /// When the game's own in-game save was last written; nil if it has none.
     @State private var inGameSaveDate: Date?
-    @State private var loadCoordinator = PlayLoadActionCoordinator()
+    @State private var loadQueue = PlayLoadQueue()
     /// Bumped on quit / restart so in-flight boot or load work abandons.
-    @State private var sessionToken = PlaySessionToken(rawValue: 0)
+    @State private var sessionToken = 0
     @State private var didLeave = false
     /// Quit is running its exit save: the menu is locked and shows "Saving…".
     @State private var leaving = false
@@ -214,7 +214,7 @@ public struct PlayView: View {
         .onDisappear {
             navigator.playing = false
             navigator.pauseMenuOpen = false
-            loadCoordinator.cancel()
+            loadQueue.cancel()
             casting.endGame()
             Task { await leave(autoSave: true) }
         }
@@ -823,32 +823,23 @@ public struct PlayView: View {
     }
 
     private func submitLoadCommand(_ command: PlayLoadCommand) {
-        loadCoordinator.submit(command) { command, stillCurrent in
-            await PlayLoadDriver.run(
+        loadQueue.submit { stillCurrent in
+            await PlayLoad.run(
                 command,
-                context: PlayLoadDriver.Context(
-                    core: core,
-                    saveBusy: busy,
-                    entries: saveEntries,
-                    // The menu is open, so the game is paused; loading closes the menu and resumes.
-                    wasPaused: true,
-                    pausedForBackground: false,
-                    system: system,
-                    gameID: game.id
-                ),
-                apply: { applyLoadEffect($0, command: command) },
+                context: PlayLoad.Context(core: core, saveBusy: busy, system: system, gameID: game.id),
+                apply: applyLoadEffect,
                 bootFresh: { await restartFromScratch() },
                 shouldAbandon: { !stillCurrent() || didLeave }
             )
         }
     }
 
-    private func applyLoadEffect(_ effect: PlayLoadDriver.Effect, command: PlayLoadCommand) {
+    private func applyLoadEffect(_ effect: PlayLoad.Effect) {
         switch effect {
         case .status(let line):
-            if line.hasPrefix("Quick load OK") || line.hasPrefix("Loaded previous") {
-                menuOpen = false
-            }
+            showToast(line)
+        case .loaded(let line):
+            menuOpen = false
             showToast(line)
         case .alert(let message):
             alertMessage = message
@@ -867,7 +858,7 @@ public struct PlayView: View {
     }
 
     private func reboot(autoResume: Bool) async {
-        sessionToken = sessionToken.bumped()
+        sessionToken += 1
         casting.attach(video: nil)
         core?.stop()
         core = nil
@@ -936,8 +927,8 @@ public struct PlayView: View {
             importingSave = false
             pending.access.stop()
         }
-        guard await BatterySaveReload.waitForSaveIdle(isSaveBusy: { busy }) else {
-            saveImportMessage = BatterySaveReload.saveIdleTimeoutNotice
+        guard await PlayLoad.waitForSaveIdle(isSaveBusy: { busy }) else {
+            saveImportMessage = PlayLoad.saveIdleTimeoutNotice
             return
         }
         // Stop the game first: its teardown flush would otherwise overwrite the imported file.
@@ -961,7 +952,7 @@ public struct PlayView: View {
                 busy = false
             }
             guard !didLeave, core === running else { return }
-            sessionToken = sessionToken.bumped()
+            sessionToken += 1
             casting.attach(video: nil)
             core = nil
             await running.stopAndWait()
@@ -1005,9 +996,9 @@ public struct PlayView: View {
         guard !didLeave else { return }
         didLeave = true
         leaving = true
-        loadCoordinator.cancel()
-        let idle = await BatterySaveReload.waitForSaveIdle(isSaveBusy: { busy })
-        if autoSave, LeavePlayPolicy.shouldAutoSaveAfterWaiting(saveStillBusy: !idle),
+        loadQueue.cancel()
+        let idle = await PlayLoad.waitForSaveIdle(isSaveBusy: { busy })
+        if autoSave, idle,
            // Before the N64 resume lands the core shows the intro; saving would replace slot 0.
            !autoResumePending,
            let core, core.supportsSaveState {
@@ -1024,7 +1015,7 @@ public struct PlayView: View {
                 }
             }
         }
-        sessionToken = sessionToken.bumped()
+        sessionToken += 1
         shutdown()
         dismiss()
     }
@@ -1099,7 +1090,7 @@ public struct PlayView: View {
         guard core == nil, !didLeave else { return }
         let token = sessionToken
         phase = .loading
-        let instance = CoreFactory.makeCore(for: system)
+        let instance = NativeEmulatorCore(systemID: system)
         input.onChange = { [weak instance] state in
             instance?.setInput(state)
         }
@@ -1108,12 +1099,12 @@ public struct PlayView: View {
             try PSPROMOwnership.validate(romURL: romURL, game: game)
             try await instance.loadROM(at: romURL, saves: SavePaths())
         } catch {
-            guard token.isCurrent(live: sessionToken) else { return }
+            guard token == sessionToken else { return }
             phase = .failed(error.localizedDescription)
             return
         }
         // The view may have been closed (or restarted) while the ROM was loading.
-        guard !Task.isCancelled, token.isCurrent(live: sessionToken), !didLeave else {
+        guard !Task.isCancelled, token == sessionToken, !didLeave else {
             instance.stop()
             return
         }
@@ -1134,13 +1125,12 @@ public struct PlayView: View {
                 core: instance,
                 system: system,
                 gameID: game.id,
-                resumeAfterLoad: false,
                 notBefore: importedAt,
-                shouldContinue: { token.isCurrent(live: sessionToken) && !didLeave }
+                shouldContinue: { token == sessionToken && !didLeave }
             )
             refreshSaveEntries()
         }
-        guard token.isCurrent(live: sessionToken), !didLeave else {
+        guard token == sessionToken, !didLeave else {
             instance.stop()
             return
         }
@@ -1153,17 +1143,16 @@ public struct PlayView: View {
         instance.start()
         if autoResume, !resumeBeforeStart {
             await waitForFirstFrame(instance, timeout: .seconds(15))
-            guard token.isCurrent(live: sessionToken), !didLeave else { return }
+            guard token == sessionToken, !didLeave else { return }
             resumeStatus = await AutoResumeLoader.apply(
                 core: instance,
                 system: system,
                 gameID: game.id,
-                resumeAfterLoad: false,
                 notBefore: importedAt,
-                shouldContinue: { token.isCurrent(live: sessionToken) && !didLeave }
+                shouldContinue: { token == sessionToken && !didLeave }
             )
             // A newer boot owns the flag once the token moved on.
-            guard token.isCurrent(live: sessionToken) else { return }
+            guard token == sessionToken else { return }
             autoResumePending = false
             refreshSaveEntries()
             guard !didLeave else { return }
@@ -1179,8 +1168,10 @@ public struct PlayView: View {
         NSLog("RP_SMOKE resume %@", String(describing: resumeStatus))
         #endif
         switch resumeStatus {
-        case .loaded, .failed:
-            showToast(AutoResumeLoader.statusLine(for: resumeStatus))
+        case .loaded:
+            showToast("Resumed from quick save")
+        case .failed:
+            showToast("Auto-load failed — starting fresh")
         case .firstRun, .cancelled:
             if freshAfterImport { showToast("Started fresh with the imported save") }
         }

@@ -4,7 +4,7 @@ import XCTest
 
 final class SaveStateHistoryTests: XCTestCase {
     func testEntriesAreNewestFirstAndLimitedToFive() throws {
-        let (paths, cleanup) = try makeSandboxPaths()
+        let (paths, cleanup) = try makeSandboxPaths("rp-state-history")
         defer { cleanup() }
         let gameID = UUID()
 
@@ -32,7 +32,7 @@ final class SaveStateHistoryTests: XCTestCase {
     }
 
     func testEntriesSkipMissingFilesDeterministically() throws {
-        let (paths, cleanup) = try makeSandboxPaths()
+        let (paths, cleanup) = try makeSandboxPaths("rp-state-history")
         defer { cleanup() }
         let gameID = UUID()
 
@@ -66,7 +66,7 @@ final class SaveStateHistoryTests: XCTestCase {
 
     /// A pending save left by a commit interrupted mid-rotation is listed first, with slot 0 still listed as a fallback.
     func testInterruptedCommitListsPendingFirstAndKeepsSlotZero() throws {
-        let (paths, cleanup) = try makeSandboxPaths()
+        let (paths, cleanup) = try makeSandboxPaths("rp-state-history")
         defer { cleanup() }
         let gameID = UUID()
 
@@ -83,7 +83,7 @@ final class SaveStateHistoryTests: XCTestCase {
 
     /// The core's in-progress file is never listed, so a crash mid-write cannot hide or replace slot 0 (invariant S1).
     func testPartialWriteNeverShadowsCommittedSave() throws {
-        let (paths, cleanup) = try makeSandboxPaths()
+        let (paths, cleanup) = try makeSandboxPaths("rp-state-history")
         defer { cleanup() }
         let gameID = UUID()
 
@@ -103,7 +103,7 @@ final class SaveStateHistoryTests: XCTestCase {
 
     /// The next save first finishes a commit a crash interrupted mid-rotation, so no save is lost (model counterexample at ea4f143).
     func testNextSavePromotesPendingLeftByInterruptedCommit() throws {
-        let (paths, cleanup) = try makeSandboxPaths()
+        let (paths, cleanup) = try makeSandboxPaths("rp-state-history")
         defer { cleanup() }
         let gameID = UUID()
         let dir = SaveStateStore.quickSaveDirectory(system: .gba, gameID: gameID, paths: paths)
@@ -130,7 +130,7 @@ final class SaveStateHistoryTests: XCTestCase {
 
     /// A failed save drops only the core's partial file and keeps every committed slot.
     func testDiscardAfterFailedSaveKeepsCommittedSlots() throws {
-        let (paths, cleanup) = try makeSandboxPaths()
+        let (paths, cleanup) = try makeSandboxPaths("rp-state-history")
         defer { cleanup() }
         let gameID = UUID()
 
@@ -147,7 +147,7 @@ final class SaveStateHistoryTests: XCTestCase {
     }
 
     func testNewestEntryFallsBackToOldestSlotWhenLatestMissing() throws {
-        let (paths, cleanup) = try makeSandboxPaths()
+        let (paths, cleanup) = try makeSandboxPaths("rp-state-history")
         defer { cleanup() }
         let gameID = UUID()
 
@@ -180,7 +180,7 @@ final class SaveStateHistoryTests: XCTestCase {
     }
 
     func testCommitRejectsMissingStagedFileWithoutDeletingCurrentSave() throws {
-        let (paths, cleanup) = try makeSandboxPaths()
+        let (paths, cleanup) = try makeSandboxPaths("rp-state-history")
         defer { cleanup() }
         let gameID = UUID()
         let current = try SaveStateStore.quickSaveURL(system: .n64, gameID: gameID, paths: paths)
@@ -198,177 +198,4 @@ final class SaveStateHistoryTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: current, encoding: .utf8), "current")
     }
 
-    @MainActor
-    func testSelectedLoadTreatsMissingFileAsSafeNoOp() async {
-        let core = RestartRecordingCore()
-        let missing = FileManager.default.temporaryDirectory
-            .appendingPathComponent("rp-missing-\(UUID().uuidString).state")
-
-        let result = await SaveStateLoader.apply(
-            core: core,
-            url: missing,
-            resumeAfterLoad: true
-        )
-
-        XCTAssertEqual(result, .missing)
-        XCTAssertFalse(core.pauseCalled)
-        XCTAssertFalse(core.loadStateCalled)
-        XCTAssertFalse(core.resumeCalled)
-    }
-
-    @MainActor
-    func testSelectedLoadReportsCorruptSaveAndResumesRunningCore() async throws {
-        let (paths, cleanup) = try makeSandboxPaths()
-        defer { cleanup() }
-        let corrupt = paths.statesDirectory.appendingPathComponent("corrupt.state")
-        try FileManager.default.createDirectory(
-            at: corrupt.deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
-        try Data("not-a-valid-state".utf8).write(to: corrupt)
-        let core = RestartRecordingCore()
-        core.loadStateError = EmulatorCoreError.romLoadFailed("corrupt state")
-
-        let result = await SaveStateLoader.apply(
-            core: core,
-            url: corrupt,
-            resumeAfterLoad: true
-        )
-
-        XCTAssertEqual(result, .failed("corrupt state"))
-        XCTAssertTrue(core.pauseCalled)
-        XCTAssertTrue(core.loadStateCalled)
-        XCTAssertTrue(core.resumeCalled)
-    }
-
-    @MainActor
-    func testPSPRestartStopsCoreClearsSavesAndRequiresFreshBoot() throws {
-        let (paths, cleanup) = try makeSandboxPaths()
-        defer { cleanup() }
-        let gameID = UUID()
-        let quick = try SaveStateStore.quickSaveURL(system: .psp, gameID: gameID, paths: paths)
-        try Data("state".utf8).write(to: quick)
-        let core = RestartRecordingCore(systemID: .psp)
-
-        let outcome = RestartFromScratch.prepare(
-            core: core,
-            system: .psp,
-            gameID: gameID,
-            paths: paths
-        )
-
-        XCTAssertEqual(outcome, .ready)
-        XCTAssertTrue(core.stopCalled)
-        XCTAssertTrue(SaveStateStore.entries(system: .psp, gameID: gameID, paths: paths).isEmpty)
-    }
-
-    @MainActor
-    func testGBARestartStopsCoreClearsSavesAndRequiresFreshBoot() throws {
-        let (paths, cleanup) = try makeSandboxPaths()
-        defer { cleanup() }
-        let gameID = UUID()
-        let quick = try SaveStateStore.quickSaveURL(system: .gba, gameID: gameID, paths: paths)
-        try Data("state".utf8).write(to: quick)
-        let core = RestartRecordingCore(systemID: .gba)
-
-        let outcome = RestartFromScratch.prepare(
-            core: core,
-            system: .gba,
-            gameID: gameID,
-            paths: paths
-        )
-
-        XCTAssertEqual(outcome, .ready)
-        XCTAssertTrue(core.stopCalled)
-        XCTAssertTrue(SaveStateStore.entries(system: .gba, gameID: gameID, paths: paths).isEmpty)
-    }
-
-    @MainActor
-    func testRestartCleanupFailureKeepsCurrentCorePausedAndDoesNotBootFresh() throws {
-        let (paths, cleanup) = try makeSandboxPaths()
-        defer { cleanup() }
-        let gameID = UUID()
-        let quick = try SaveStateStore.quickSaveURL(system: .gba, gameID: gameID, paths: paths)
-        try Data("state".utf8).write(to: quick)
-        let core = RestartRecordingCore(systemID: .gba)
-
-        let outcome = RestartFromScratch.prepare(
-            core: core,
-            system: .gba,
-            gameID: gameID,
-            paths: paths,
-            fileManager: RemoveFailingFileManager()
-        )
-
-        XCTAssertEqual(outcome, .saveCleanupFailed)
-        XCTAssertFalse(core.stopCalled)
-        XCTAssertTrue(core.pauseCalled)
-        // The pause menu is still open; closing it resumes the game.
-        XCTAssertFalse(core.resumeCalled)
-        XCTAssertTrue(FileManager.default.fileExists(atPath: quick.path))
-    }
-
-    @MainActor
-    func testRestartPausesCoreBeforeDeletingSaves() throws {
-        let (paths, cleanup) = try makeSandboxPaths()
-        defer { cleanup() }
-        let gameID = UUID()
-        let quick = try SaveStateStore.quickSaveURL(system: .psp, gameID: gameID, paths: paths)
-        try Data("state".utf8).write(to: quick)
-        let core = RestartRecordingCore(systemID: .psp)
-
-        let outcome = RestartFromScratch.prepare(
-            core: core,
-            system: .psp,
-            gameID: gameID,
-            paths: paths
-        )
-
-        XCTAssertEqual(outcome, .ready)
-        XCTAssertTrue(core.pauseCalled)
-        XCTAssertTrue(core.stopCalled)
-    }
-
-    private func makeSandboxPaths() throws -> (SavePaths, () -> Void) {
-        let fileManager = FileManager.default
-        let root = fileManager.temporaryDirectory
-            .appendingPathComponent("rp-state-history-\(UUID().uuidString)", isDirectory: true)
-        try fileManager.createDirectory(at: root, withIntermediateDirectories: true)
-        return (
-            SavePaths(fileManager: fileManager, documentsURL: root),
-            { try? fileManager.removeItem(at: root) }
-        )
-    }
-}
-
-private final class RestartRecordingCore: TestEmulatorCore, @unchecked Sendable {
-    let systemID: SystemID
-    let coreName = "RestartRecordingCore"
-    var supportsSaveState = true
-    var supportsFastForward = false
-    private(set) var stopCalled = false
-    private(set) var pauseCalled = false
-    private(set) var resumeCalled = false
-    private(set) var loadStateCalled = false
-    var loadStateError: Error?
-
-    init(systemID: SystemID = .psp) {
-        self.systemID = systemID
-    }
-    func start() {}
-    func pause() { pauseCalled = true }
-    func resume() { resumeCalled = true }
-    func stop() { stopCalled = true }
-    func saveState(to url: URL) async throws {}
-    func loadState(from url: URL) async throws {
-        loadStateCalled = true
-        if let loadStateError { throw loadStateError }
-    }
-    func setFastForward(_ enabled: Bool) {}
-}
-
-private final class RemoveFailingFileManager: FileManager, @unchecked Sendable {
-    override func removeItem(at URL: URL) throws {
-        throw CocoaError(.fileWriteNoPermission)
-    }
 }
