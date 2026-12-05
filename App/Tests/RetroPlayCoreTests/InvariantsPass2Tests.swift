@@ -29,7 +29,7 @@ final class InvariantsPass2Tests: XCTestCase {
         for bad in [Double.nan, .infinity, -.infinity, 0, -44_100] {
             state.sourceRateBits.store(bad.bitPattern, ordering: .relaxed)
             let samples = [Int16](repeating: 1000, count: 512 * 2)
-            samples.withUnsafeBufferPointer { _ = ring.write(frames: $0.baseAddress!, frameCount: 512) }
+            samples.withUnsafeBufferPointer { _ = ring.write($0.baseAddress!, count: 512) }
             let silent = left.withUnsafeMutableBufferPointer { l in
                 right.withUnsafeMutableBufferPointer { r in
                     state.render(frameCount: 256, left: l.baseAddress!, right: r.baseAddress!)
@@ -42,7 +42,7 @@ final class InvariantsPass2Tests: XCTestCase {
         // Rate above 327 kHz where 50 ms would exceed the 16,384-frame ring (B1 liveness).
         state.sourceRateBits.store((400_000.0).bitPattern, ordering: .relaxed)
         let fill = [Int16](repeating: 8_192, count: 9_000 * 2)
-        fill.withUnsafeBufferPointer { _ = ring.write(frames: $0.baseAddress!, frameCount: 9_000) }
+        fill.withUnsafeBufferPointer { _ = ring.write($0.baseAddress!, count: 9_000) }
         let highRateSilent = left.withUnsafeMutableBufferPointer { l in
             right.withUnsafeMutableBufferPointer { r in
                 state.render(frameCount: 64, left: l.baseAddress!, right: r.baseAddress!)
@@ -54,7 +54,7 @@ final class InvariantsPass2Tests: XCTestCase {
         ring.reset()
         state.requestReprime()
         let tiny = [Int16](repeating: 8_192, count: 64 * 2)
-        tiny.withUnsafeBufferPointer { _ = ring.write(frames: $0.baseAddress!, frameCount: 64) }
+        tiny.withUnsafeBufferPointer { _ = ring.write($0.baseAddress!, count: 64) }
         state.sourceRateBits.store((44_100.0).bitPattern, ordering: .relaxed)
         let afterPauseSilent = left.withUnsafeMutableBufferPointer { l in
             right.withUnsafeMutableBufferPointer { r in
@@ -233,24 +233,26 @@ final class InvariantsPass2Tests: XCTestCase {
         let eep = srcDir.appendingPathComponent("Mario.eep")
         try Data(repeating: 0x5A, count: 2048).write(to: eep)
 
-        let importer = LibrarySaveImporter(fileManager: fm, paths: paths)
+        let importer = LibrarySaveImporter()
         let scan = SaveFolderScanner.scan([srcDir], fileManager: fm)
-        let batch = importer.plan(scan, games: [game])
+        let batch = importer.plan(scan, games: [game], paths: paths, fileManager: fm)
         XCTAssertEqual(batch.items.count, 1)
 
-        let outcome = importer.commit(batch, replaceExisting: true)
+        let outcome = importer.commit(batch, replaceExisting: true, paths: paths, fileManager: fm)
         XCTAssertTrue(outcome.imported.isEmpty, "unreadable existing combined save must not be overwritten with a blank merge")
         XCTAssertEqual(outcome.failed.count, 1)
     }
 
     /// A failed saveState removes its temporary staging file instead of leaving .tmp behind on disk.
     func testFailedSaveStateCleansUpTemporaryFile() async throws {
-        let core = ThreadedEmulatorCore(driver: { FailingSaveStateDriver() })
+        let prior = NativeDriverRegistry.factory(for: .gba)
+        defer { if let prior { NativeDriverRegistry.register(.gba, factory: prior) } }
+        NativeDriverRegistry.register(.gba) { FailingSaveStateDriver() }
+        let core = NativeEmulatorCore(systemID: .gba)
         let rom = root.appendingPathComponent("Test.gba")
         try Data("rom".utf8).write(to: rom)
         let paths = SavePaths(fileManager: fm, documentsURL: root)
         try await core.loadROM(at: rom, saves: paths)
-        defer { core.stop() }
 
         let dest = root.appendingPathComponent("slot0.state")
         do {
@@ -258,6 +260,7 @@ final class InvariantsPass2Tests: XCTestCase {
             XCTFail("expected saveState to throw")
         } catch {}
 
+        await core.stopAndWait()
         XCTAssertFalse(fm.fileExists(atPath: dest.appendingPathExtension("tmp").path))
         XCTAssertFalse(fm.fileExists(atPath: dest.path))
     }
@@ -281,14 +284,15 @@ private final class FailingSaveStateDriver: NativeEmulatorDriver {
     var frameRate: Double { 60 }
     var audioSampleRate: Double { 44_100 }
     var supportsSaveStates: Bool { true }
-    func load(romURL url: URL, saves: SavePaths) throws {}
+    func load(romURL: URL, saves: SavePaths) throws {}
     func setInput(_ input: EmulatorInputState) {}
     func runFrame() {}
     func readAudio(into buffer: UnsafeMutablePointer<Int16>, maxFrames: Int) -> Int { 0 }
-    func copyVideo(into frame: VideoFrameBuffer) -> Bool { false }
+    func copyVideo(into buffer: VideoFrameBuffer) -> Bool { false }
     func saveState(to url: URL) throws {
         try Data("partial".utf8).write(to: url)
         throw EmulatorCoreError.romLoadFailed("simulated write failure")
     }
+    func loadState(from url: URL) throws {}
     func tearDown() {}
 }
