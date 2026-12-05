@@ -73,21 +73,81 @@ func firstFailingSeed(
     return nil
 }
 
+/// Async twin of `firstFailingSeed`, for properties that drive async code (state machines).
+@MainActor
+func firstFailingSeedAsync(
+    count: Int,
+    seed: UInt64,
+    failures: () -> Int,
+    _ property: (inout PropertyGenerator) async throws -> Void
+) async rethrows -> UInt64? {
+    for i in 0..<UInt64(max(count, 0)) {
+        let caseSeed = seed &+ i
+        var generator = PropertyGenerator(seed: caseSeed)
+        let before = failures()
+        try await property(&generator)
+        if failures() > before { return caseSeed }
+    }
+    return nil
+}
+
+/// How many cases and which seeds a run uses. A test's own `count` and the base seed by
+/// default; a long run sets `RETROPLAY_PROPERTY_SCALE` (cases × that) and
+/// `RETROPLAY_PROPERTY_SEED` (another base seed, decimal or 0x-hex) to search further.
+/// A replay (an explicit seed) always runs exactly as written.
+enum PropertyRun {
+    static let defaultSeed: UInt64 = 0x5EED_2026
+
+    static func cases(_ count: Int, seed: UInt64?) -> (count: Int, seed: UInt64) {
+        if let seed { return (count, seed) }
+        let environment = ProcessInfo.processInfo.environment
+        let scale = environment["RETROPLAY_PROPERTY_SCALE"].flatMap(Int.init).map { max($0, 1) } ?? 1
+        let base = environment["RETROPLAY_PROPERTY_SEED"].flatMap(parse) ?? defaultSeed
+        return (count * scale, base)
+    }
+
+    private static func parse(_ text: String) -> UInt64? {
+        text.hasPrefix("0x") ? UInt64(text.dropFirst(2), radix: 16) : UInt64(text)
+    }
+
+    static func failureMessage(_ failing: UInt64) -> String {
+        let hex = "0x" + String(failing, radix: 16)
+        return "Property failed for the case seeded \(hex) (replay it with forAll(seed: \(hex), count: 1))"
+    }
+}
+
 extension XCTestCase {
     /// Checks `property` on `count` cases that differ but repeat on every run. After the first
     /// case that records a failure it stops and names that case's seed.
     func forAll(
         count: Int = 200,
-        seed: UInt64 = 0x5EED_2026,
+        seed: UInt64? = nil,
         file: StaticString = #filePath,
         line: UInt = #line,
         _ property: (inout PropertyGenerator) throws -> Void
     ) rethrows {
-        let failing = try firstFailingSeed(count: count, seed: seed, failures: { testRun?.totalFailureCount ?? 0 }, property)
+        let run = PropertyRun.cases(count, seed: seed)
+        let failing = try firstFailingSeed(count: run.count, seed: run.seed, failures: { testRun?.totalFailureCount ?? 0 }, property)
         if let failing {
-            let hex = "0x" + String(failing, radix: 16)
-            XCTFail("Property failed for the case seeded \(hex) (replay it with forAll(seed: \(hex), count: 1))",
-                    file: file, line: line)
+            XCTFail(PropertyRun.failureMessage(failing), file: file, line: line)
+        }
+    }
+
+    /// `forAll` for async properties; replay a failure with `forAllAsync(seed:count: 1)`.
+    @MainActor
+    func forAllAsync(
+        count: Int = 100,
+        seed: UInt64? = nil,
+        file: StaticString = #filePath,
+        line: UInt = #line,
+        _ property: (inout PropertyGenerator) async throws -> Void
+    ) async rethrows {
+        let run = PropertyRun.cases(count, seed: seed)
+        let failing = try await firstFailingSeedAsync(
+            count: run.count, seed: run.seed, failures: { testRun?.totalFailureCount ?? 0 }, property
+        )
+        if let failing {
+            XCTFail(PropertyRun.failureMessage(failing), file: file, line: line)
         }
     }
 }
