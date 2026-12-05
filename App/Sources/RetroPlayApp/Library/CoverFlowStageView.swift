@@ -122,6 +122,10 @@ final class CoverFlowScene {
     /// Moves every box to where the scroll puts it this frame; builds the ones coming into
     /// view and drops the ones that left.
     func frame() {
+        Perf.measure("CoverFlowFrame") { placeBoxes() }
+    }
+
+    private func placeBoxes() {
         guard let input, !input.games.isEmpty else {
             clear()
             return
@@ -156,13 +160,13 @@ final class CoverFlowScene {
     }
 
     private func makeBox(_ game: LibraryGame, input: Input) -> CoverBoxEntity {
-        let box = CoverBoxEntity(
+        let box = Perf.measure("CoverBox") { CoverBoxEntity(
             game: game,
             cover: artwork(game),
             missing: input.missing.contains(game.id),
             metrics: input.stage.metrics,
             dark: input.dark
-        )
+        ) }
         root.addChild(box.entity)
         return box
     }

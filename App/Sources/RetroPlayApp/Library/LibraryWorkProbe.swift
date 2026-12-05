@@ -24,7 +24,8 @@ enum LibraryWorkProbe {
     static var summary: String {
         "frames=\(FramePacer.shared.frames) late=\(FramePacer.shared.late) library=\(library) "
             + "coverFlow=\(coverFlow) carousel=\(carousel) stage=\(stage) coverReads=\(coverReads) coverPrefetches=\(coverPrefetches) "
-            + "gapSearches=\(CoverFlow.Metrics.gapSearches) pagePasses=\(pagePasses)"
+            + "gapSearches=\(CoverFlow.Metrics.gapSearches) pagePasses=\(pagePasses) "
+            + "lostMS=\(Int(FramePacer.shared.lost * 1000)) \(Perf.summary)"
     }
 
     /// Counts the display's frames, and those that came more than half a refresh late.
@@ -33,6 +34,8 @@ enum LibraryWorkProbe {
         static let shared = FramePacer()
         private(set) var frames = 0
         private(set) var late = 0
+        /// Seconds the late frames came later than due, in all.
+        private(set) var lost: CFTimeInterval = 0
         private var link: CADisplayLink?
         private var last: CFTimeInterval = 0
 
@@ -45,9 +48,19 @@ enum LibraryWorkProbe {
 
         @objc private func tick(_ link: CADisplayLink) {
             defer { last = link.timestamp }
-            guard last > 0 else { return }
+            guard last > 0 else {
+                // The first frame drawn with the library on screen: the launch time.
+                if let start = Perf.processStart {
+                    Perf.record("Launch", wallNS: UInt64(max(0, Date().timeIntervalSince(start)) * 1e9), cpuNS: 0)
+                }
+                return
+            }
             frames += 1
-            if link.timestamp - last > link.duration * 1.5 { late += 1 }
+            let gap = link.timestamp - last
+            if gap > link.duration * 1.5 {
+                late += 1
+                lost += gap - link.duration
+            }
         }
     }
 }

@@ -1099,6 +1099,7 @@ public struct PlayView: View {
         guard core == nil, !didLeave else { return }
         let token = sessionToken
         phase = .loading
+        let started = Perf.Span("GameStart")
         let instance = CoreFactory.makeCore(for: system)
         input.onChange = { [weak instance] state in
             instance?.setInput(state)
@@ -1106,7 +1107,9 @@ public struct PlayView: View {
 
         do {
             try PSPROMOwnership.validate(romURL: romURL, game: game)
+            let loading = Perf.Span("RomLoad")
             try await instance.loadROM(at: romURL, saves: SavePaths())
+            loading.end()
         } catch {
             guard token.isCurrent(live: sessionToken) else { return }
             phase = .failed(error.localizedDescription)
@@ -1151,6 +1154,13 @@ public struct PlayView: View {
         instance.setInput(input.state)
         instance.setAudio(enabled: soundOn, respectSilentSwitch: respectSilentSwitch)
         instance.start()
+        #if DEBUG
+        // Game start to first frame, for the speed tests (`library.work`).
+        Task {
+            await waitForFirstFrame(instance, timeout: .seconds(60))
+            if instance.video.frameCount > 0 { started.end() }
+        }
+        #endif
         if autoResume, !resumeBeforeStart {
             await waitForFirstFrame(instance, timeout: .seconds(15))
             guard token.isCurrent(live: sessionToken), !didLeave else { return }

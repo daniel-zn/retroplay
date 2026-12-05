@@ -86,12 +86,14 @@ public final class LibraryStore: ObservableObject {
         self.encoder.dateEncodingStrategy = .iso8601
         self.decoder = JSONDecoder()
         self.decoder.dateDecodingStrategy = .iso8601
-        try? savePaths.migrateLegacyLayout(fileManager: fileManager)
-        try? savePaths.migrateAppDataOutOfDocuments(fileManager: fileManager)
-        try? ensureDirectories()
-        removePartialCopies()
-        FolderSnapshot.removeAll()
-        load()
+        Perf.measure("LibraryOpen") {
+            try? savePaths.migrateLegacyLayout(fileManager: fileManager)
+            try? savePaths.migrateAppDataOutOfDocuments(fileManager: fileManager)
+            try? ensureDirectories()
+            removePartialCopies()
+            FolderSnapshot.removeAll()
+            load()
+        }
     }
 
     /// Copies an import left half done when the app was ended mid-copy (their hidden
@@ -118,6 +120,10 @@ public final class LibraryStore: ObservableObject {
     }
 
     public func load() {
+        Perf.measure("LibraryLoad") { loadLibraryFile() }
+    }
+
+    private func loadLibraryFile() {
         libraryLoadFailureMessage = nil
         guard fileManager.fileExists(atPath: libraryFileURL.path) else {
             games = []
@@ -229,6 +235,10 @@ public final class LibraryStore: ObservableObject {
     }
 
     public func save() throws {
+        try Perf.measure("LibrarySave") { try writeLibraryFile() }
+    }
+
+    private func writeLibraryFile() throws {
         try ensureDirectories()
         var data = try encoder.encode(games)
         if !unreadableRows.isEmpty, var rows = try JSONSerialization.jsonObject(with: data) as? [Any] {
@@ -269,6 +279,8 @@ public final class LibraryStore: ObservableObject {
     /// only a failed library save rolls the batch back. Batches run one after another, so a pick
     /// made while an earlier import is still copying is checked against that import's files.
     public func importInBackground(from urls: [URL]) async throws -> LibraryImportSummary {
+        let span = Perf.Span("Import")
+        defer { span.end() }
         let pictures = urls.filter(CustomCovers.isImage)
         var summary = try await importGamesInBackground(from: urls.filter { !CustomCovers.isImage($0) })
         let images = await Task.detached(priority: .userInitiated) { Self.readPictures(pictures) }.value
@@ -820,7 +832,11 @@ public final class LibraryStore: ObservableObject {
     public func reconcileWithGamesFolder() async {
         guard !isScanningGamesFolder else { return }
         isScanningGamesFolder = true
-        defer { isScanningGamesFolder = false }
+        let span = Perf.Span("GamesFolderCheck")
+        defer {
+            isScanningGamesFolder = false
+            span.end()
+        }
 
         // The disk reads run off the main thread; only the bookkeeping comes back to it.
         let folder = gamesDirectoryURL
