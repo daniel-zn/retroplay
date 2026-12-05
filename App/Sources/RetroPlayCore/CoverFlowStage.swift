@@ -28,7 +28,7 @@ extension CoverFlow {
         /// How a box at rest is turned: tipped back by `pitch`, turned `yaw` (positive faces
         /// right). Rows for column vectors, in this scene's axes (y up).
         static func turn(yaw: Double) -> Matrix {
-            multiply(rotation(axis: (1, 0, 0), degrees: pitch), rotation(axis: (0, 1, 0), degrees: yaw))
+            boxTurn(yaw: yaw)
         }
 
         /// Where a point of the scene is drawn, from the slot's middle (y up).

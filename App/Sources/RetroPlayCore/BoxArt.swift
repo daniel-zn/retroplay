@@ -161,14 +161,9 @@ public enum BoxArt {
     }
 
     private static let romExtensions = Set(SystemID.allCases.flatMap(\.fileExtensions))
-    private static let tagPattern = try! NSRegularExpression(pattern: #"[\(\[]([^\)\]]*)[\)\]]"#)
 
     static func tags(of name: String) -> [String] {
-        let pattern = tagPattern
-        let range = NSRange(name.startIndex..., in: name)
-        return pattern.matches(in: name, range: range).compactMap {
-            Range($0.range(at: 1), in: name).map { String(name[$0]).lowercased() }
-        }
+        name.matches(of: /[\(\[]([^\)\]]*)[\)\]]/).map { String($0.output.1).lowercased() }
     }
 
     private static let unwanted = [
@@ -230,31 +225,28 @@ public struct BoxArtIndexCache {
 
     /// The cached list when it's younger than `maxAge`.
     public func names(for system: SystemID, now: Date = Date()) -> [String]? {
-        let url = indexURL(system)
-        guard let modified = (try? fileManager.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date,
-              now.timeIntervalSince(modified) < Self.maxAge,
-              let data = try? Data(contentsOf: url)
-        else { return nil }
-        return try? JSONDecoder().decode([String].self, from: data)
+        read([String].self, from: indexURL(system), now: now)
     }
 
     public func serials(for system: SystemID, now: Date = Date()) -> [String: [String]]? {
-        let url = serialsURL(system)
+        read([String: [String]].self, from: serialsURL(system), now: now)
+    }
+
+    public func store(serials: [String: [String]], for system: SystemID) { write(serials, to: serialsURL(system)) }
+
+    public func store(_ names: [String], for system: SystemID) { write(names, to: indexURL(system)) }
+
+    private func read<T: Decodable>(_ type: T.Type, from url: URL, now: Date) -> T? {
         guard let modified = (try? fileManager.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date,
               now.timeIntervalSince(modified) < Self.maxAge,
               let data = try? Data(contentsOf: url)
         else { return nil }
-        return try? JSONDecoder().decode([String: [String]].self, from: data)
+        return try? JSONDecoder().decode(type, from: data)
     }
 
-    public func store(serials: [String: [String]], for system: SystemID) {
+    private func write<T: Encodable>(_ value: T, to url: URL) {
         try? fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
-        try? JSONEncoder().encode(serials).write(to: serialsURL(system), options: .atomic)
-    }
-
-    public func store(_ names: [String], for system: SystemID) {
-        try? fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
-        try? JSONEncoder().encode(names).write(to: indexURL(system), options: .atomic)
+        try? JSONEncoder().encode(value).write(to: url, options: .atomic)
     }
 
     /// When each game was last looked up (found or not), by game ID.
@@ -268,9 +260,7 @@ public struct BoxArtIndexCache {
     public func markLookedUp(_ ids: [UUID], at date: Date = Date()) {
         var all = lookedUp()
         for id in ids { all[id] = date }
-        try? fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
-        let raw = Dictionary(uniqueKeysWithValues: all.map { ($0.key.uuidString, $0.value) })
-        try? JSONEncoder().encode(raw).write(to: lookedUpURL, options: .atomic)
+        write(Dictionary(uniqueKeysWithValues: all.map { ($0.key.uuidString, $0.value) }), to: lookedUpURL)
     }
 
     /// Forget every lookup, so the next pass tries all games again.

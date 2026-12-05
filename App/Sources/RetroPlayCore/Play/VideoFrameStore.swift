@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import Foundation
 import CoreGraphics
+import Foundation
 import IOSurface
+import Synchronization
 
 /// Latest-frame mailbox between the emulation thread and the screen.
 ///
@@ -14,20 +15,19 @@ import IOSurface
 /// on the GPU (PSP): both go straight into a layer's `contents`, so a GPU frame reaches the
 /// screen, and an external display, without ever being copied by the CPU.
 public final class VideoFrameStore: @unchecked Sendable {
-    private let lock = NSLock()
-    private var frame: AnyObject?
-    private var sequence: UInt64 = 0
-    private var displays: [ObjectIdentifier: CGSize] = [:]
+    private struct State: @unchecked Sendable {
+        var frame: AnyObject?
+        var sequence: UInt64 = 0
+        var displays: [ObjectIdentifier: CGSize] = [:]
+    }
+
+    private let state = Mutex(State())
     private let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
 
     public init() {}
 
     /// Number of frames published so far (0 = nothing yet).
-    public var frameCount: UInt64 {
-        lock.lock()
-        defer { lock.unlock() }
-        return sequence
-    }
+    public var frameCount: UInt64 { state.withLock(\.sequence) }
 
     /// Emulation thread: snapshot `buffer` into an immutable image.
     public func publish(_ buffer: VideoFrameBuffer) {
@@ -54,31 +54,23 @@ public final class VideoFrameStore: @unchecked Sendable {
 
     /// Any thread: a frame the GPU finished drawing. The core must not draw into `surface`
     /// again while it is the newest frame (or still in use, `IOSurfaceIsInUse`).
-    public func publish(surface: IOSurface) {
-        store(surface)
-    }
+    public func publish(surface: IOSurface) { store(surface) }
 
     private func store(_ object: AnyObject) {
-        lock.lock()
-        frame = object
-        sequence &+= 1
-        lock.unlock()
+        state.withLock { $0.frame = object; $0.sequence &+= 1 }
     }
 
     /// Screen: the newest frame if it is newer than `seen`, ready for `CALayer.contents`
     /// (a `CGImage` or an `IOSurface`).
     public func latest(newerThan seen: UInt64) -> (contents: AnyObject, sequence: UInt64)? {
-        lock.lock()
-        defer { lock.unlock() }
-        guard sequence != seen, let frame else { return nil }
-        return (frame, sequence)
+        state.withLock { s in
+            guard s.sequence != seen, let frame = s.frame else { return nil }
+            return (frame, s.sequence)
+        }
     }
 
     public func clear() {
-        lock.lock()
-        frame = nil
-        sequence = 0
-        lock.unlock()
+        state.withLock { $0.frame = nil; $0.sequence = 0 }
     }
 
     // MARK: - Where the picture is shown
@@ -86,27 +78,18 @@ public final class VideoFrameStore: @unchecked Sendable {
     /// A screen showing these frames reports the picture's size in pixels, so a core that can
     /// render at any resolution (PSP) can match the largest one.
     public func setDisplaySize(_ size: CGSize, for owner: AnyObject) {
-        lock.lock()
-        if size.width > 0, size.height > 0 {
-            displays[ObjectIdentifier(owner)] = size
-        } else {
-            displays[ObjectIdentifier(owner)] = nil
-        }
-        lock.unlock()
+        let valid = size.width > 0 && size.height > 0 ? size : nil
+        state.withLock { $0.displays[ObjectIdentifier(owner)] = valid }
     }
 
     public func removeDisplay(_ owner: AnyObject) {
-        lock.lock()
-        displays[ObjectIdentifier(owner)] = nil
-        lock.unlock()
+        state.withLock { $0.displays[ObjectIdentifier(owner)] = nil }
     }
 
     /// The largest picture currently on a screen, in pixels (`.zero` if none).
     public var largestDisplaySize: CGSize {
-        lock.lock()
-        defer { lock.unlock() }
-        return displays.values.reduce(.zero) { largest, size in
-            size.width * size.height > largest.width * largest.height ? size : largest
+        state.withLock { s in
+            s.displays.values.reduce(.zero) { $1.width * $1.height > $0.width * $0.height ? $1 : $0 }
         }
     }
 }

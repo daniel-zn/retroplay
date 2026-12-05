@@ -74,12 +74,6 @@ public struct PSPInput: OptionSet, Sendable, Hashable {
     public static let square   = PSPInput(rawValue: 0x8000)
 }
 
-public extension PSPInput {
-    static let dpad: PSPInput = [.up, .down, .left, .right]
-    static let face: PSPInput = [.triangle, .circle, .cross, .square]
-}
-
-
 /// Button bits matching mupen64plus-core `m64p_plugin.h` BUTTON flags.
 public struct N64Input: OptionSet, Sendable, Hashable {
     public let rawValue: UInt32
@@ -101,23 +95,6 @@ public struct N64Input: OptionSet, Sendable, Hashable {
     public static let l         = N64Input(rawValue: 0x0020)
 }
 
-public extension N64Input {
-    static let dpad: N64Input = [.dpadUp, .dpadDown, .dpadLeft, .dpadRight]
-}
-
-/// Analog stick for N64 (−128…127). Digital pad scaffolding may leave this at zero.
-public struct N64AnalogStick: Sendable, Hashable {
-    public var x: Int8
-    public var y: Int8
-
-    public init(x: Int8 = 0, y: Int8 = 0) {
-        self.x = x
-        self.y = y
-    }
-
-    public static let zero = N64AnalogStick(x: 0, y: 0)
-}
-
 /// Button bits for NDS (melonDS key order: A B Select Start Right Left Up Down R L X Y).
 public struct NDSInput: OptionSet, Sendable, Hashable {
     public let rawValue: UInt32
@@ -135,26 +112,6 @@ public struct NDSInput: OptionSet, Sendable, Hashable {
     public static let l      = NDSInput(rawValue: 1 << 9)
     public static let x      = NDSInput(rawValue: 1 << 10)
     public static let y      = NDSInput(rawValue: 1 << 11)
-}
-
-public extension NDSInput {
-    static let dpad: NDSInput = [.up, .down, .left, .right]
-    static let face: NDSInput = [.a, .b, .x, .y]
-}
-
-/// Touchscreen sample for NDS (bottom screen). Idle = not pressed.
-public struct NDSTouch: Sendable, Hashable {
-    public var x: UInt16
-    public var y: UInt16
-    public var pressed: Bool
-
-    public init(x: UInt16 = 0, y: UInt16 = 0, pressed: Bool = false) {
-        self.x = x
-        self.y = y
-        self.pressed = pressed
-    }
-
-    public static let idle = NDSTouch(x: 0, y: 0, pressed: false)
 }
 
 /// libretro RetroPad bits (bit n = `RETRO_DEVICE_ID_JOYPAD_n`). The libretro cores (NES,
@@ -178,8 +135,6 @@ public struct RetroPadInput: OptionSet, Sendable, Hashable {
     public static let r      = RetroPadInput(rawValue: 1 << 11)
     public static let l2     = RetroPadInput(rawValue: 1 << 12)
     public static let r2     = RetroPadInput(rawValue: 1 << 13)
-
-    public static let dpad: RetroPadInput = [.up, .down, .left, .right]
 
     /// Nestopia: A and B as on the NES pad.
     public enum NES {

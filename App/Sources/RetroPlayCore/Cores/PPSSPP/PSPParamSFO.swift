@@ -58,12 +58,4 @@ private extension Data {
         guard offset + 2 <= count else { return 0 }
         return UInt16(self[startIndex + offset]) | (UInt16(self[startIndex + offset + 1]) << 8)
     }
-
-    func u32LE(at offset: Int) -> UInt32 {
-        guard offset + 4 <= count else { return 0 }
-        return UInt32(self[startIndex + offset])
-            | (UInt32(self[startIndex + offset + 1]) << 8)
-            | (UInt32(self[startIndex + offset + 2]) << 16)
-            | (UInt32(self[startIndex + offset + 3]) << 24)
-    }
 }

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import Foundation
+import Synchronization
 
 /// One native emulator (mGBA, PPSSPP, mupen64plus-next, melonDS) behind a C/C++ bridge.
 ///
@@ -61,19 +62,14 @@ public extension NativeEmulatorDriver {
 public enum NativeDriverRegistry {
     public typealias Factory = @Sendable () -> any NativeEmulatorDriver
 
-    nonisolated(unsafe) private static var factories: [SystemID: Factory] = [:]
-    private static let lock = NSLock()
+    private static let factories = Mutex<[SystemID: Factory]>([:])
 
     public static func register(_ system: SystemID, factory: @escaping Factory) {
-        lock.lock()
-        defer { lock.unlock() }
-        factories[system] = factory
+        factories.withLock { $0[system] = factory }
     }
 
     public static func factory(for system: SystemID) -> Factory? {
-        lock.lock()
-        defer { lock.unlock() }
-        return factories[system]
+        factories.withLock { $0[system] }
     }
 }
 

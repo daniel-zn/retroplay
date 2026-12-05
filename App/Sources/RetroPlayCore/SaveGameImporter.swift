@@ -86,28 +86,6 @@ public struct SaveGameImporter: Sendable {
     public static let pspFolderMaxDepth = 4
     public static let pspFolderMaxBytes = 128 << 20
 
-    private static let pspProductIDPattern = try! NSRegularExpression(
-        // ASCII digits and `\z` (not `\d` and `$`, which also take other scripts' digits and a
-        // trailing newline): an ID is only ever [A-Z0-9] (invariant D1).
-        pattern: #"^(UC|UL|NP|EP|EB|HB|NPUH|NPEG|NPHH)[A-Z0-9]{4,8}([0-9]{2})?\z"#,
-        options: []
-    )
-
-    /// Retail product IDs: four letters + five digits (ULUS10041).
-    private static let standardPSPProductIDPattern = try! NSRegularExpression(
-        pattern: #"^[A-Z]{4}[0-9]{5}\z"#,
-        options: []
-    )
-
-    /// Real SAVEDATA folders append a save name to the product ID (ULUS10041DATA00,
-    /// UCUS98648PROFILE00). The PSP caps the whole name at 32 characters.
-    private static let pspSaveFolderPattern = try! NSRegularExpression(
-        // Save names games really use: ULUS10560System, UCUS98632-GAMEDAT, UCUS98731_GameData0
-        // (checked upper-cased).
-        pattern: #"^[A-Z]{4}[0-9]{5}[A-Z0-9_\-]{1,23}\z"#,
-        options: []
-    )
-
     public func planImport(
         from sourceURL: URL,
         for game: LibraryGame,
@@ -477,13 +455,13 @@ public struct SaveGameImporter: Sendable {
     }
 
     public static func isValidPSPGameID(_ name: String) -> Bool {
-        let range = NSRange(name.startIndex..<name.endIndex, in: name)
-        return pspProductIDPattern.firstMatch(in: name, options: [], range: range) != nil
+        // ASCII [A-Z0-9] only, whole-string match (no trailing newline, invariant D1).
+        name.wholeMatch(of: /(UC|UL|NP|EP|EB|HB|NPUH|NPEG|NPHH)[A-Z0-9]{4,8}([0-9]{2})?/) != nil
     }
 
-    /// A bare product ID or a product ID followed by a save name.
+    /// A bare product ID or a product ID followed by a save name (up to 32 chars).
     public static func isValidPSPSaveFolderName(_ name: String) -> Bool {
-        isValidPSPGameID(name) || matches(pspSaveFolderPattern, name)
+        isValidPSPGameID(name) || name.wholeMatch(of: /[A-Z]{4}[0-9]{5}[A-Z0-9_\-]{1,23}/) != nil
     }
 
     /// True when a SAVEDATA folder was written by the game with this product ID: an exact
@@ -492,8 +470,8 @@ public struct SaveGameImporter: Sendable {
         let folder = folderName.uppercased()
         let id = productID.uppercased()
         if folder == id { return true }
-        guard matches(standardPSPProductIDPattern, id), folder.hasPrefix(id) else { return false }
-        return matches(pspSaveFolderPattern, folder)
+        guard id.wholeMatch(of: /[A-Z]{4}[0-9]{5}/) != nil, folder.hasPrefix(id) else { return false }
+        return folder.wholeMatch(of: /[A-Z]{4}[0-9]{5}[A-Z0-9_\-]{1,23}/) != nil
     }
 
     /// The one product ID among `productIDs` that owns a SAVEDATA folder: the longest it belongs
@@ -501,11 +479,6 @@ public struct SaveGameImporter: Sendable {
     public static func pspSaveFolderOwner(_ folderName: String, among productIDs: some Sequence<String>) -> String? {
         productIDs.filter { pspSaveFolder(folderName, belongsTo: $0) }
             .max { $0.count < $1.count || ($0.count == $1.count && $0 > $1) }
-    }
-
-    private static func matches(_ pattern: NSRegularExpression, _ name: String) -> Bool {
-        let range = NSRange(name.startIndex..<name.endIndex, in: name)
-        return pattern.firstMatch(in: name, options: [], range: range) != nil
     }
 
     static func romBasename(for game: LibraryGame) -> String {

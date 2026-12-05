@@ -29,6 +29,21 @@ public enum SystemID: String, CaseIterable, Codable, Sendable, Identifiable {
         }
     }
 
+    /// Compact label for badges, filters, and messages.
+    public var shortName: String {
+        switch self {
+        case .gba: "GBA"
+        case .n64: "N64"
+        case .nds: "NDS"
+        case .psp: "PSP"
+        case .nes: "NES"
+        case .snes: "SNES"
+        case .genesis: "Genesis"
+        case .atari7800: "7800"
+        case .ps1: "PS1"
+        }
+    }
+
     /// The bundled emulator core.
     public var defaultCoreName: String {
         switch self {

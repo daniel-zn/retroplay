@@ -118,7 +118,7 @@ public enum SaveStateStore: Sendable {
     ) -> [Entry] {
         let dir = quickSaveDirectory(system: system, gameID: gameID, paths: paths)
         return (0..<maximumSaveCount).compactMap { slot in
-            entryIfPresent(slot: slot, directory: dir, fileManager: fileManager)
+            entry(slot: slot, url: saveURL(slot: slot, directory: dir), fileManager: fileManager)
         }
     }
 
@@ -132,7 +132,7 @@ public enum SaveStateStore: Sendable {
     ) -> [Entry] {
         let dir = quickSaveDirectory(system: system, gameID: gameID, paths: paths)
         let committed = entries(system: system, gameID: gameID, paths: paths, fileManager: fileManager)
-        guard let pending = pendingEntry(directory: dir, fileManager: fileManager) else {
+        guard let pending = entry(slot: 0, url: pendingSaveURL(directory: dir), fileManager: fileManager) else {
             return committed
         }
         return [pending] + committed
@@ -185,32 +185,10 @@ public enum SaveStateStore: Sendable {
         directory.appendingPathComponent("quick.writing.state", isDirectory: false)
     }
 
-    private static func entryIfPresent(
-        slot: Int,
-        directory: URL,
-        fileManager: FileManager
-    ) -> Entry? {
-        let url = saveURL(slot: slot, directory: directory)
+    private static func entry(slot: Int, url: URL, fileManager: FileManager) -> Entry? {
         var isDirectory: ObjCBool = false
-        guard fileManager.fileExists(atPath: url.path, isDirectory: &isDirectory),
-              !isDirectory.boolValue
-        else { return nil }
-        let modifiedAt = try? url.resourceValues(forKeys: [.contentModificationDateKey])
-            .contentModificationDate
+        guard fileManager.fileExists(atPath: url.path, isDirectory: &isDirectory), !isDirectory.boolValue else { return nil }
+        let modifiedAt = try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
         return Entry(slot: slot, url: url, modifiedAt: modifiedAt)
-    }
-
-    private static func pendingEntry(
-        directory: URL,
-        fileManager: FileManager
-    ) -> Entry? {
-        let pendingURL = pendingSaveURL(directory: directory)
-        var isDirectory: ObjCBool = false
-        guard fileManager.fileExists(atPath: pendingURL.path, isDirectory: &isDirectory),
-              !isDirectory.boolValue
-        else { return nil }
-        let modifiedAt = try? pendingURL.resourceValues(forKeys: [.contentModificationDateKey])
-            .contentModificationDate
-        return Entry(slot: 0, url: pendingURL, modifiedAt: modifiedAt)
     }
 }
