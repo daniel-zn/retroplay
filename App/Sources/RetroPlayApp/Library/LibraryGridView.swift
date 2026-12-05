@@ -15,6 +15,8 @@ struct LibraryGridView<Header: View>: View {
     var missingGameIDs: Set<UUID> = []
     /// Takes controller moves (the main library, not search results).
     var controllerNavigation = false
+    /// Precomputed `game.id -> index` map matching `games`, avoiding per-pass enumerated copies.
+    var gameIndexByID: [UUID: Int]? = nil
     /// Reads covers near a tile ahead of time (the index shown, and how far either way).
     var prefetchCovers: (_ index: Int, _ reach: Int) -> Void = { _, _ in }
     @ViewBuilder let header: () -> Header
@@ -45,19 +47,22 @@ struct LibraryGridView<Header: View>: View {
             VStack(alignment: .leading, spacing: 0) {
                 header()
                 LazyVGrid(columns: columns, spacing: 18) {
-                    ForEach(Array(games.enumerated()), id: \.element.id) { index, game in
+                    ForEach(games) { game in
+                        let index = gameIndexByID?[game.id] ?? games.firstIndex(where: { $0.id == game.id }) ?? 0
+                        let cover = artworkProvider(game)
+                        let isMissing = missingGameIDs.contains(game.id)
                         Button {
                             onSelect(game)
                         } label: {
                             GameTileView(
                                 game: game,
-                                cover: artworkProvider(game),
+                                cover: cover,
                                 lastPlayed: lastPlayed[game.id]
                             )
-                            .opacity(missingGameIDs.contains(game.id) ? 0.45 : 1)
+                            .opacity(isMissing ? 0.45 : 1)
                             .controllerFocusRing(focusedIndex == index, cornerRadius: 8)
                             .overlay(alignment: .topTrailing) {
-                                if missingGameIDs.contains(game.id) {
+                                if isMissing {
                                     Image(systemName: "exclamationmark.triangle.fill")
                                         .font(.system(size: 14, weight: .semibold))
                                         .foregroundStyle(.white, .orange)
@@ -70,14 +75,14 @@ struct LibraryGridView<Header: View>: View {
                         // Four rows either way: ready before they scroll in.
                         .onAppear { prefetchCovers(index, columnCount * 4) }
                         .accessibilityLabel(
-                            missingGameIDs.contains(game.id)
+                            isMissing
                                 ? "\(game.displayName), \(game.systemID.displayName), file missing"
                                 : "\(game.displayName), \(game.systemID.displayName)"
                         )
-                        .accessibilityHint(missingGameIDs.contains(game.id) ? "The game file was removed in Files" : "Starts the game")
+                        .accessibilityHint(isMissing ? "The game file was removed in Files" : "Starts the game")
                         .modifier(LibraryTileDeleteAccessibilityAction(game: game, onRequestDelete: onRequestDelete))
                         .contentShape(.contextMenuPreview,
-                                      GameTileCoverOutline(aspect: CoverArt.aspect(artworkProvider(game), game: game)))
+                                      GameTileCoverOutline(aspect: CoverArt.aspect(cover, game: game)))
                         .contextMenu {
                             Button {
                                 onSelect(game)
@@ -111,8 +116,8 @@ struct LibraryGridView<Header: View>: View {
                 proxy.scrollTo(games[index].id, anchor: .center)
             }
         }
-        .onChange(of: games.map(\.id)) { _, ids in
-            if let index = focusedIndex { focusedIndex = ids.isEmpty ? nil : min(index, ids.count - 1) }
+        .onChange(of: games.count) { _, count in
+            if let index = focusedIndex { focusedIndex = count == 0 ? nil : min(index, count - 1) }
         }
         .onChange(of: navigator.isConnected) { _, connected in
             if !connected { focusedIndex = nil }

@@ -36,6 +36,7 @@ final class CoverArtImageCache: ObservableObject {
     private let covers: CoverArtStore
     /// Games to read ahead, nearest first; each `prefetch` replaces the list.
     private var ahead: [UUID] = []
+    private var inFlight: Set<UUID> = []
     private var reading = false
     /// Bumped whenever cached covers are dropped, so a read started before is not kept.
     private var generation = 0
@@ -86,27 +87,49 @@ final class CoverArtImageCache: ObservableObject {
     }
 
     private func readAhead() async {
-        defer { reading = false }
-        while !ahead.isEmpty {
-            let id = ahead.removeFirst()
-            if isKnown(id) { continue }
-            let started = generation
-            let paths = paths
-            #if DEBUG
-            LibraryWorkProbe.coverPrefetches += 1
-            #endif
-            let decoded = await Task.detached(priority: .utility) {
-                Self.read(id, paths: paths)
-            }.value
-            guard started == generation, !isKnown(id) else { continue }
-            #if DEBUG
-            if let test = decoded.test {
-                boxArt.insert(id)
-                store(test, forKey: id.uuidString as NSString)
-                continue
+        defer {
+            reading = false
+            inFlight.removeAll()
+        }
+        // Decode up to 4 covers in parallel off the main thread so fast swipes stay ahead of
+        // the viewport without saturating shared cores.
+        let maxWorkers = 4
+        await withTaskGroup(of: (UUID, Int, ReadCover).self) { group in
+            var active = 0
+            @MainActor func launchAvailable(into group: inout TaskGroup<(UUID, Int, ReadCover)>) {
+                while active < maxWorkers, !ahead.isEmpty {
+                    let id = ahead.removeFirst()
+                    if isKnown(id) || inFlight.contains(id) { continue }
+                    inFlight.insert(id)
+                    active += 1
+                    let started = generation
+                    let paths = paths
+                    #if DEBUG
+                    LibraryWorkProbe.coverPrefetches += 1
+                    #endif
+                    group.addTask(priority: .utility) {
+                        (id, started, Self.read(id, paths: paths))
+                    }
+                }
             }
-            #endif
-            keep(decoded.cover, for: id)
+            launchAvailable(into: &group)
+            while let (id, started, decoded) = await group.next() {
+                active -= 1
+                inFlight.remove(id)
+                if started == generation, !isKnown(id) {
+                    #if DEBUG
+                    if let test = decoded.test {
+                        boxArt.insert(id)
+                        store(test, forKey: id.uuidString as NSString)
+                    } else {
+                        keep(decoded.cover, for: id)
+                    }
+                    #else
+                    keep(decoded.cover, for: id)
+                    #endif
+                }
+                launchAvailable(into: &group)
+            }
         }
     }
 

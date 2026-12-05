@@ -52,6 +52,7 @@ final class CoverFlowScene {
 
     struct Input: Equatable {
         var games: [LibraryGame]
+        var gamesRevision: Int?
         var stage: CoverFlow.Stage
         /// The view the scene is drawn in.
         var size: CGSize
@@ -60,6 +61,20 @@ final class CoverFlowScene {
         var dark: Bool
         /// Bumped when covers change on disk (box art downloaded).
         var artRevision: Int
+
+        nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+            guard lhs.liveIndex == rhs.liveIndex,
+                  lhs.artRevision == rhs.artRevision,
+                  lhs.dark == rhs.dark,
+                  lhs.size == rhs.size,
+                  lhs.stage == rhs.stage,
+                  lhs.missing == rhs.missing
+            else { return false }
+            if let l = lhs.gamesRevision, let r = rhs.gamesRevision {
+                return l == r
+            }
+            return lhs.games == rhs.games
+        }
     }
 
     var input: Input? {
@@ -242,7 +257,7 @@ final class CoverBoxEntity {
                                          depth: Float(depth) * u, radius: Float(radius) * u)
         let textures = CoverBoxTextures(game: game, cover: cover, missing: missing,
                                         size: CGSize(width: drawn.width, height: drawn.height),
-                                        depth: depth, radius: radius)
+                                        depth: depth, radius: radius, dark: dark)
         faces = Face.allCases.map { textures.material(for: $0) }
         entity = ModelEntity(mesh: mesh, materials: faces)
     }
@@ -262,7 +277,9 @@ final class CoverBoxEntity {
     }
 }
 
-/// Draws a box's faces as pictures (SwiftUI views rendered once), for its materials.
+/// Draws a box's faces as pictures for its RealityKit materials: CoreGraphics directly for
+/// box art, spines, tops and templated no-art fronts, caching shared system templates and top
+/// materials so swiping through Cover Flow never runs SwiftUI `ImageRenderer` per box.
 @MainActor
 struct CoverBoxTextures {
     let game: LibraryGame
@@ -271,8 +288,40 @@ struct CoverBoxTextures {
     let size: CGSize
     let depth: Double
     let radius: Double
+    let dark: Bool
+    let package: RetailPackage
+    let colors: BoxEdgeColors
+
+    private final class MaterialBox {
+        let material: UnlitMaterial
+        init(_ material: UnlitMaterial) { self.material = material }
+    }
 
     private static let meshes = NSCache<NSString, MeshResource>()
+    private static let frontTemplates = NSCache<NSString, UIImage>()
+    private static let spineBands = NSCache<NSString, UIImage>()
+    private static let topMaterials = NSCache<NSString, MaterialBox>()
+
+    init(
+        game: LibraryGame,
+        cover: CoverArt?,
+        missing: Bool,
+        size: CGSize,
+        depth: Double,
+        radius: Double,
+        dark: Bool
+    ) {
+        self.game = game
+        self.cover = cover
+        self.missing = missing
+        self.size = size
+        self.depth = depth
+        self.radius = radius
+        self.dark = dark
+        let package = RetailPackage.of(game.systemID)
+        self.package = package
+        self.colors = BoxEdgeColors(system: game.systemID, package: package, cover: cover)
+    }
 
     static func mesh(width: Float, height: Float, depth: Float, radius: Float) -> MeshResource {
         let key = "\(width)x\(height)x\(depth)r\(radius)" as NSString
@@ -284,39 +333,389 @@ struct CoverBoxTextures {
     }
 
     func material(for face: CoverBoxEntity.Face) -> UnlitMaterial {
-        let package = RetailPackage.of(game.systemID)
-        let colors = BoxEdgeColors(system: game.systemID, package: package, cover: cover)
         switch face {
         case .front:
-            // The art on the flat of the face: the rounded edges round it take the box's
-            // edge colour, not a sliver of the art.
-            return textured(
-                GameArtworkView(game: game, artwork: cover?.image, isBoxArt: cover?.isBoxArt ?? false,
-                                cornerRadius: 0, labelTitleSize: 16)
-                    .opacity(missing ? 0.45 : 1)
-                    .padding(radius)
-                    .background(colors.side),
-                width: size.width, height: size.height
-            )
+            return frontMaterial()
         case .left:
-            return textured(
-                PackageSpine(system: game.systemID, title: game.displayName, cover: cover, cornerRadius: 0)
-                    .padding(.vertical, radius)
-                    .background(colors.side),
-                width: depth, height: size.height
-            )
+            return spineMaterial()
         case .top:
-            return textured(
-                PackageTop(system: game.systemID, cover: cover, cornerRadius: 0)
-                    .padding(radius * 0.5)
-                    .background(colors.top),
-                width: size.width, height: depth
-            )
+            return topMaterial()
         case .back, .bottom, .right:
             var material = UnlitMaterial(color: UIColor(colors.side))
             material.color.tint = UIColor(white: face == .bottom ? 0.6 : 0.8, alpha: 1)
             return material
         }
+    }
+
+    // MARK: - Front
+
+    private func frontMaterial() -> UnlitMaterial {
+        let w = size.width, h = size.height
+        guard w > 0, h > 0 else { return UnlitMaterial(color: .darkGray) }
+        if let cover, cover.isBoxArt {
+            return renderTexture(width: w, height: h) { ctx, bounds in
+                UIColor(colors.side).setFill()
+                ctx.fill(bounds)
+                let inner = bounds.insetBy(dx: radius, dy: radius)
+                Self.drawScaledToFill(cover.image, in: inner, hAlign: .center, vAlign: .center,
+                                      alpha: missing ? 0.45 : 1, ctx: ctx)
+                let strokeColor = UIColor(RetroPlayTheme.cardStroke(for: dark ? .dark : .light))
+                    .withAlphaComponent(missing ? 0.45 : 1)
+                strokeColor.setStroke()
+                ctx.setLineWidth(1)
+                ctx.stroke(inner.insetBy(dx: 0.5, dy: 0.5))
+            }
+        }
+        if cover == nil {
+            let template = frontTemplateImage(width: w, height: h)
+            return renderTexture(width: w, height: h) { ctx, bounds in
+                if missing {
+                    UIColor(colors.side).setFill()
+                    ctx.fill(bounds)
+                }
+                template?.draw(in: bounds, blendMode: .normal, alpha: missing ? 0.45 : 1)
+                drawFrontLabelTitle(in: bounds, ctx: ctx)
+            }
+        }
+        // Rare ROM icon (PSP / DS icon without downloaded box art): keep SwiftUI blurred icon fill.
+        return textured(
+            GameArtworkView(game: game, artwork: cover?.image, isBoxArt: false,
+                            cornerRadius: 0, labelTitleSize: 16)
+                .opacity(missing ? 0.45 : 1)
+                .padding(radius)
+                .background(colors.side),
+            width: w, height: h
+        )
+    }
+
+    private func frontTemplateImage(width: Double, height: Double) -> UIImage? {
+        let key = "\(game.systemID.rawValue)_\(Int((width * 2).rounded()))x\(Int((height * 2).rounded()))_r\(Int((radius * 2).rounded()))_\(dark ? 1 : 0)" as NSString
+        if let cached = Self.frontTemplates.object(forKey: key) { return cached }
+        let view = GameArtworkView(game: game, artwork: nil, isBoxArt: false,
+                                   cornerRadius: 0, labelTitleSize: 16, omitLabelTitle: true)
+            .padding(radius)
+            .background(colors.side)
+            .environment(\.colorScheme, dark ? .dark : .light)
+            .frame(width: width, height: height)
+        let renderer = ImageRenderer(content: view)
+        renderer.scale = 2
+        guard let cg = renderer.cgImage else { return nil }
+        let image = UIImage(cgImage: cg, scale: 2, orientation: .up)
+        Self.frontTemplates.setObject(image, forKey: key)
+        return image
+    }
+
+    private func drawFrontLabelTitle(in bounds: CGRect, ctx: CGContext) {
+        let inner = bounds.insetBy(dx: radius, dy: radius)
+        let w = inner.width, h = inner.height
+        let band = package.frontBand
+        let thick = band.edge == .leading ? w * band.thickness : h * band.thickness
+        let inset = package.frontFrame == nil ? 0 : min(w, h) * 0.05
+        let windowRect: CGRect
+        switch band.edge {
+        case .top:
+            windowRect = CGRect(x: inner.minX + inset, y: inner.minY + thick,
+                                width: max(w - 2 * inset, 1), height: max(h - thick - inset, 1))
+        case .bottom:
+            windowRect = CGRect(x: inner.minX + inset, y: inner.minY + inset,
+                                width: max(w - 2 * inset, 1), height: max(h - thick - inset, 1))
+        case .leading:
+            windowRect = CGRect(x: inner.minX + thick, y: inner.minY + inset,
+                                width: max(w - thick - inset, 1), height: max(h - 2 * inset, 1))
+        }
+        let textRect = windowRect.insetBy(dx: 8, dy: 8)
+        guard textRect.width > 4, textRect.height > 4 else { return }
+        let alpha: CGFloat = missing ? 0.45 : 1
+        let maxHeight = max(textRect.height - 4, 1)
+        let baseSize: CGFloat = 19
+        let minSize = baseSize * 0.6
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.alignment = .left
+        paragraph.lineBreakMode = .byTruncatingTail
+        let shadow = NSShadow()
+        shadow.shadowColor = UIColor.black.withAlphaComponent(0.5 * alpha)
+        shadow.shadowOffset = CGSize(width: 1, height: 1)
+        shadow.shadowBlurRadius = 0
+        var chosenFont = RetroPlayFont.uiFixed(baseSize)
+        var measuredHeight: CGFloat = 0
+        let nsTitle = game.displayName as NSString
+        var size = baseSize
+        while size >= minSize {
+            let font = RetroPlayFont.uiFixed(size)
+            let maxLinesHeight = ceil(font.lineHeight * 4)
+            let box = nsTitle.boundingRect(
+                with: CGSize(width: textRect.width, height: .greatestFiniteMagnitude),
+                options: [.usesLineFragmentOrigin, .usesFontLeading],
+                attributes: [.font: font, .paragraphStyle: paragraph],
+                context: nil
+            )
+            chosenFont = font
+            measuredHeight = min(ceil(box.height), min(maxLinesHeight, maxHeight))
+            if box.height <= min(maxLinesHeight, maxHeight) || size <= minSize {
+                break
+            }
+            size = max(minSize, size - 1.5)
+        }
+        let drawRect = CGRect(
+            x: textRect.minX,
+            y: textRect.maxY - measuredHeight,
+            width: textRect.width,
+            height: measuredHeight
+        )
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: chosenFont,
+            .foregroundColor: UIColor.white.withAlphaComponent(alpha),
+            .paragraphStyle: paragraph,
+            .shadow: shadow,
+        ]
+        ctx.saveGState()
+        ctx.clip(to: textRect)
+        nsTitle.draw(with: drawRect, options: [.usesLineFragmentOrigin, .usesFontLeading, .truncatesLastVisibleLine],
+                     attributes: attrs, context: nil)
+        ctx.restoreGState()
+    }
+
+    // MARK: - Top
+
+    private func topMaterial() -> UnlitMaterial {
+        let w = size.width, h = depth
+        guard w > 0, h > 0 else { return UnlitMaterial(color: .darkGray) }
+        let boxArt = cover.flatMap { $0.isBoxArt ? $0.image : nil }
+        let cardboard = package.material == .cardboard
+        let reusable = !(boxArt != nil && cardboard) && (package.spineColor != nil || boxArt == nil)
+        let cacheKey: NSString? = reusable
+            ? "\(game.systemID.rawValue)_\(Int((w * 2).rounded()))x\(Int((h * 2).rounded()))_r\(Int((radius * 2).rounded()))" as NSString
+            : nil
+        if let cacheKey, let cached = Self.topMaterials.object(forKey: cacheKey) {
+            return cached.material
+        }
+        let material = renderTexture(width: w, height: h) { ctx, bounds in
+            UIColor(colors.top).setFill()
+            ctx.fill(bounds)
+            let inner = bounds.insetBy(dx: radius * 0.5, dy: radius * 0.5)
+            ctx.saveGState()
+            ctx.clip(to: inner)
+            if let boxArt, cardboard {
+                Self.drawScaledToFill(boxArt, in: inner, hAlign: .center, vAlign: .top, alpha: 1, ctx: ctx)
+            } else if let color = package.spineColor {
+                UIColor(color.color).setFill()
+                ctx.fill(inner)
+            } else if let boxArt, let edge = CoverEdgeColor.left(of: boxArt) {
+                edge.setFill()
+                ctx.fill(inner)
+            } else {
+                UIColor(RetroPlayTheme.systemTint(game.systemID).opacity(0.9)).setFill()
+                ctx.fill(inner)
+            }
+            Self.drawLinearGradient(
+                ctx: ctx,
+                stops: [
+                    (0.0, UIColor.black.withAlphaComponent(0.28)),
+                    (0.6, UIColor.clear),
+                    (1.0, UIColor.white.withAlphaComponent(cardboard ? 0.18 : 0.26)),
+                ],
+                start: CGPoint(x: inner.midX, y: inner.minY),
+                end: CGPoint(x: inner.midX, y: inner.maxY)
+            )
+            ctx.restoreGState()
+        }
+        if let cacheKey {
+            Self.topMaterials.setObject(MaterialBox(material), forKey: cacheKey)
+        }
+        return material
+    }
+
+    // MARK: - Spine (Left)
+
+    private func spineMaterial() -> UnlitMaterial {
+        let totalW = depth, totalH = size.height
+        guard totalW > 0, totalH > 0 else { return UnlitMaterial(color: .darkGray) }
+        let boxArt = cover.flatMap { $0.isBoxArt ? $0.image : nil }
+        let edge = boxArt.flatMap { CoverEdgeColor.left(of: $0) }
+        let cardboard = package.material == .cardboard
+        let inner = CGRect(x: 0, y: radius, width: totalW, height: max(totalH - 2 * radius, 1))
+        let w = inner.width, h = inner.height
+        let nameLength = CGFloat(package.spineBand.label.count) * w * 0.3 + w * 0.5
+        let band = min(max(h * package.spineBand.thickness, nameLength), h * 0.3)
+        let insertArt = !cardboard && boxArt != nil ? h * 0.26 : 0
+        let titleLength = max(h - band - insertArt, 1)
+        let artBehindTitle = cardboard && boxArt != nil
+        let edgeRGB: RetailPackage.RGB? = edge.map { ui in
+            var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+            ui.getRed(&r, green: &g, blue: &b, alpha: &a)
+            return RetailPackage.RGB(Double(r), Double(g), Double(b))
+        }
+        let lightTitle = artBehindTitle || package.spineTitleIsLight(edge: edgeRGB)
+        let bandImage = spineBandImage(width: w, height: band)
+        return renderTexture(width: totalW, height: totalH) { ctx, bounds in
+            UIColor(colors.side).setFill()
+            ctx.fill(bounds)
+            ctx.saveGState()
+            ctx.clip(to: inner)
+            if let boxArt, cardboard {
+                Self.drawScaledToFill(boxArt, in: inner, hAlign: .leading, vAlign: .center, alpha: 1, ctx: ctx)
+            } else if let spineColor = package.spineColor {
+                UIColor(spineColor.color).setFill()
+                ctx.fill(inner)
+            } else if let edge {
+                edge.setFill()
+                ctx.fill(inner)
+            } else {
+                Self.drawLinearGradient(
+                    ctx: ctx,
+                    stops: [
+                        (0.0, UIColor(RetroPlayTheme.systemTint(game.systemID).opacity(0.9))),
+                        (1.0, UIColor(RetroPlayTheme.systemShade(game.systemID))),
+                    ],
+                    start: CGPoint(x: inner.midX, y: inner.minY),
+                    end: CGPoint(x: inner.midX, y: inner.maxY)
+                )
+            }
+            bandImage?.draw(in: CGRect(x: inner.minX, y: inner.minY, width: w, height: band))
+            // Rotated spine title.
+            let titleSlot = CGRect(x: inner.minX, y: inner.minY + band, width: w, height: titleLength)
+            ctx.saveGState()
+            ctx.translateBy(x: titleSlot.midX, y: titleSlot.midY)
+            ctx.rotate(by: .pi / 2)
+            let stripH = w * (artBehindTitle ? 0.62 : 1)
+            let localRect = CGRect(x: -titleLength * 0.5, y: -stripH * 0.5, width: titleLength, height: stripH)
+            if artBehindTitle {
+                UIColor.black.withAlphaComponent(0.42).setFill()
+                ctx.fill(localRect)
+            }
+            let hPad = w * 0.35
+            let availW = max(titleLength - hPad * 2, 1)
+            let baseFontSize = max(w * 0.46, 8)
+            let minFontSize = baseFontSize * 0.45
+            let nsTitle = game.displayName as NSString
+            var font = RetroPlayFont.uiFixed(baseFontSize)
+            let fullWidth = nsTitle.size(withAttributes: [.font: font]).width
+            if fullWidth > availW, fullWidth > 0 {
+                let scaled = max(minFontSize, baseFontSize * (availW / fullWidth))
+                font = RetroPlayFont.uiFixed(scaled)
+            }
+            let paragraph = NSMutableParagraphStyle()
+            paragraph.alignment = .left
+            paragraph.lineBreakMode = .byTruncatingTail
+            var attrs: [NSAttributedString.Key: Any] = [
+                .font: font,
+                .foregroundColor: lightTitle ? UIColor.white : UIColor(white: 0.12, alpha: 1),
+                .paragraphStyle: paragraph,
+            ]
+            if artBehindTitle {
+                let shadow = NSShadow()
+                shadow.shadowColor = UIColor.black.withAlphaComponent(0.8)
+                shadow.shadowBlurRadius = 1.5
+                attrs[.shadow] = shadow
+            }
+            let lineH = ceil(font.lineHeight)
+            let textDrawRect = CGRect(
+                x: localRect.minX + hPad,
+                y: localRect.midY - lineH * 0.5,
+                width: availW,
+                height: lineH
+            )
+            nsTitle.draw(with: textDrawRect, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine],
+                         attributes: attrs, context: nil)
+            ctx.restoreGState()
+            if let boxArt, insertArt > 0 {
+                Self.drawScaledToFill(
+                    boxArt,
+                    in: CGRect(x: inner.minX, y: inner.minY + band + titleLength, width: w, height: insertArt),
+                    hAlign: .center, vAlign: .center, alpha: 1, ctx: ctx
+                )
+            }
+            // Spine fold lighting gradient (trailing to leading).
+            let lightingStops: [(CGFloat, UIColor)] = cardboard
+                ? [(0.0, UIColor.white.withAlphaComponent(0.24)),
+                   (0.12, UIColor.white.withAlphaComponent(0.04)),
+                   (0.55, UIColor.clear),
+                   (1.0, UIColor.black.withAlphaComponent(0.3))]
+                : [(0.0, UIColor.black.withAlphaComponent(0.22)),
+                   (0.16, UIColor.white.withAlphaComponent(0.26)),
+                   (0.45, UIColor.clear),
+                   (0.80, UIColor.black.withAlphaComponent(0.18)),
+                   (1.0, UIColor.black.withAlphaComponent(0.42))]
+            Self.drawLinearGradient(
+                ctx: ctx,
+                stops: lightingStops,
+                start: CGPoint(x: inner.maxX, y: inner.midY),
+                end: CGPoint(x: inner.minX, y: inner.midY)
+            )
+            ctx.restoreGState()
+        }
+    }
+
+    private func spineBandImage(width: CGFloat, height: CGFloat) -> UIImage? {
+        let key = "\(game.systemID.rawValue)_\(Int((width * 2).rounded()))x\(Int((height * 2).rounded()))" as NSString
+        if let cached = Self.spineBands.object(forKey: key) { return cached }
+        let renderer = ImageRenderer(
+            content: PackageBandView(band: package.spineBand, verticalLabel: true)
+                .frame(width: width, height: height)
+        )
+        renderer.scale = 2
+        guard let cg = renderer.cgImage else { return nil }
+        let image = UIImage(cgImage: cg, scale: 2, orientation: .up)
+        Self.spineBands.setObject(image, forKey: key)
+        return image
+    }
+
+    // MARK: - CoreGraphics helpers
+
+    private enum HAlign { case leading, center }
+    private enum VAlign { case top, center }
+
+    private static func drawScaledToFill(
+        _ image: UIImage,
+        in rect: CGRect,
+        hAlign: HAlign,
+        vAlign: VAlign,
+        alpha: CGFloat,
+        ctx: CGContext
+    ) {
+        let iw = image.size.width, ih = image.size.height
+        guard iw > 0, ih > 0, rect.width > 0, rect.height > 0 else { return }
+        let scale = max(rect.width / iw, rect.height / ih)
+        let drawW = iw * scale
+        let drawH = ih * scale
+        let x: CGFloat = hAlign == .leading ? rect.minX : rect.minX + (rect.width - drawW) * 0.5
+        let y: CGFloat = vAlign == .top ? rect.minY : rect.minY + (rect.height - drawH) * 0.5
+        ctx.saveGState()
+        ctx.clip(to: rect)
+        ctx.interpolationQuality = .medium
+        image.draw(in: CGRect(x: x, y: y, width: drawW, height: drawH), blendMode: .normal, alpha: alpha)
+        ctx.restoreGState()
+    }
+
+    private static func drawLinearGradient(
+        ctx: CGContext,
+        stops: [(CGFloat, UIColor)],
+        start: CGPoint,
+        end: CGPoint
+    ) {
+        let colors = stops.map { $0.1.cgColor } as CFArray
+        let locations = stops.map { $0.0 }
+        guard let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                                        colors: colors, locations: locations) else { return }
+        ctx.drawLinearGradient(gradient, start: start, end: end, options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
+    }
+
+    private func renderTexture(width: Double, height: Double, draw: (CGContext, CGRect) -> Void) -> UnlitMaterial {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 2
+        format.opaque = true
+        let bounds = CGRect(x: 0, y: 0, width: width, height: height)
+        let image = UIGraphicsImageRenderer(size: bounds.size, format: format).image { ctx in
+            draw(ctx.cgContext, bounds)
+        }
+        guard let cg = image.cgImage,
+              let texture = try? TextureResource(image: cg, options: .init(semantic: .color))
+        else {
+            return UnlitMaterial(color: .darkGray)
+        }
+        var material = UnlitMaterial()
+        material.color = .init(tint: .white, texture: .init(texture))
+        return material
     }
 
     private func textured(_ view: some View, width: Double, height: Double) -> UnlitMaterial {

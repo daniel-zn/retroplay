@@ -75,6 +75,8 @@ final class LibrarySortCache {
     }
     private var key: Key?
     private var result: [LibraryGame] = []
+    private(set) var sortedRevision = 0
+    private(set) var sortedIndexByID: [UUID: Int] = [:]
     private var countsGames: [LibraryGame]?
     private var countsResult: [SystemTab: Int] = [:]
 
@@ -86,6 +88,13 @@ final class LibrarySortCache {
         result = Perf.measure("LibrarySort") {
             sort.sorted(system.map { system in games.filter { $0.systemID == system } } ?? games, lastPlayed: lastPlayed)
         }
+        sortedRevision += 1
+        var indexByID: [UUID: Int] = [:]
+        indexByID.reserveCapacity(result.count)
+        for (idx, game) in result.enumerated() {
+            indexByID[game.id] = idx
+        }
+        sortedIndexByID = indexByID
         return result
     }
 

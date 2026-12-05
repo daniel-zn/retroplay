@@ -122,6 +122,51 @@ final class CoverArtTests: XCTestCase {
         XCTAssertFalse(store.hasCover(forGameID: id))
     }
 
+    /// `decodedCover(forGameID:)` decodes box art, custom, ROM, and legacy covers with exact `isBoxArt` flags, skipping frame markers and missing files.
+    func testDecodedCoverClassifiesOriginsAndSkipsFrames() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("rp-cover-decode-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+        let store = CoverArtStore(fileManager: fm, documentsDirectoryURL: root)
+        let png = try XCTUnwrap(CoverArtPNG.encodeRGBA(
+            width: 4,
+            height: 4,
+            pixels: Array(repeating: 128, count: 4 * 4 * 4)
+        ))
+
+        let missingID = UUID()
+        XCTAssertNil(store.decodedCover(forGameID: missingID))
+
+        let boxID = UUID()
+        XCTAssertTrue(try store.installBoxArt(png, forGameID: boxID))
+        let decodedBox = try XCTUnwrap(store.decodedCover(forGameID: boxID))
+        XCTAssertTrue(decodedBox.isBoxArt)
+        XCTAssertEqual(decodedBox.image.width, 4)
+
+        let customID = UUID()
+        XCTAssertTrue(try store.installCustom(png, forGameID: customID))
+        let decodedCustom = try XCTUnwrap(store.decodedCover(forGameID: customID))
+        XCTAssertTrue(decodedCustom.isBoxArt)
+
+        let romID = UUID()
+        let pbpURL = root.appendingPathComponent("icon.pbp")
+        try makePBP(icon0: png).write(to: pbpURL)
+        XCTAssertTrue(try store.installFromGameFile(gameID: romID, fileURL: pbpURL, system: .psp))
+        let decodedROM = try XCTUnwrap(store.decodedCover(forGameID: romID))
+        XCTAssertFalse(decodedROM.isBoxArt)
+
+        let legacyID = UUID()
+        try fm.copyItem(at: store.coverURL(forGameID: boxID), to: store.coverURL(forGameID: legacyID))
+        let decodedLegacy = try XCTUnwrap(store.decodedCover(forGameID: legacyID))
+        XCTAssertFalse(decodedLegacy.isBoxArt)
+
+        let frameID = UUID()
+        try fm.copyItem(at: store.coverURL(forGameID: boxID), to: store.coverURL(forGameID: frameID))
+        try "frame".write(to: store.originURL(forGameID: frameID), atomically: true, encoding: .utf8)
+        XCTAssertNil(store.decodedCover(forGameID: frameID))
+    }
+
     private func writeTemp(_ name: String, _ data: Data) throws -> URL {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("rp-art-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)

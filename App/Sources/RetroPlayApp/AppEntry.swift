@@ -96,7 +96,7 @@ public struct RetroPlayRootView: View {
         guard !store.games.isEmpty else { return "" }
         return systemTab == .all
             ? gameCountText(store.games.count)
-            : "\(systemTab.title) · \(store.games(matching: systemTab.systemID).count) of \(gameCountText(store.games.count))"
+            : "\(systemTab.title) · \(tabCounts[systemTab] ?? 0) of \(gameCountText(store.games.count))"
     }
 
     private var filteredGames: [LibraryGame] {
@@ -381,6 +381,8 @@ public struct RetroPlayRootView: View {
                 } else {
                     // Sorted once per pass (the headers below are run again as the covers move).
                     let games = filteredGames
+                    let gamesRevision = sortCache.sortedRevision
+                    let gameIndexByID = sortCache.sortedIndexByID
                     if layout == .coverFlow {
                         LibraryCoverFlowView(
                             games: games,
@@ -394,6 +396,8 @@ public struct RetroPlayRootView: View {
                             missingGameIDs: store.missingGameIDs,
                             controllerNavigation: true,
                             artRevision: coverCache.revision,
+                            gamesRevision: gamesRevision,
+                            gameIndexByID: gameIndexByID,
                             prefetchCovers: { coverCache.prefetch(around: $0, in: games, reach: $1) }
                         ) {
                             if games.isEmpty {
@@ -415,6 +419,7 @@ public struct RetroPlayRootView: View {
                             lastPlayed: lastPlayed,
                             missingGameIDs: store.missingGameIDs,
                             controllerNavigation: true,
+                            gameIndexByID: gameIndexByID,
                             prefetchCovers: { coverCache.prefetch(around: $0, in: games, reach: $1) }
                         ) {
                             if games.isEmpty {

@@ -76,12 +76,13 @@ public struct CoverArtStore {
     /// first drawn), with whether it is a whole box cover. For reading covers ahead of time off
     /// the main thread; nil when the game shows no cover.
     public func decodedCover(forGameID id: UUID) -> DecodedCover? {
-        guard let url = displayableCoverURL(forGameID: id),
-              let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+        let origin = origin(forGameID: id)
+        guard origin != .frame else { return nil }
+        let url = coverURL(forGameID: id)
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
               let image = CGImageSourceCreateImageAtIndex(
                   source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
         else { return nil }
-        let origin = origin(forGameID: id)
         return DecodedCover(image: image, isBoxArt: origin == .boxArt || origin == .custom)
     }
 

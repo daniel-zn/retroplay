@@ -54,6 +54,12 @@ enum RetroPlayFont {
         return .custom(name, fixedSize: size)
     }
 
+    /// Fixed-size UIFont matching `fixed(_:)`, for CoreGraphics artwork rendering.
+    static func uiFixed(_ size: CGFloat) -> UIFont {
+        registerBundledFont()
+        return UIFont(name: name, size: size) ?? .systemFont(ofSize: size)
+    }
+
     static func registerBundledFont() {
         guard !didAttemptRegistration else { return }
         didAttemptRegistration = true
