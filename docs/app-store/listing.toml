@@ -1,17 +1,15 @@
 # RetroPlay: App Store listing (en-US), kept current for each version.
-# The shared App Store tool reads it: `asc.py docs/app-store/listing.toml check` (local), then `listing`,
-# `shots` or `profile` (Corpus guide app-store.md). Trademarks appear only as compatibility notes, never as
-# keywords (App Review guideline 2.3.7).
+# Checked and uploaded with `asc.py docs/app-store/listing.toml check|listing|shots|profile`.
+# Trademarks appear only as compatibility notes, never as keywords (App Review guideline 2.3.7).
 #
 # Age rating 4+ (`agerating`: none apply): the app has no objectionable content, ads, chat, web browsing or
 # user accounts; games are the player's own imports.
 # App Privacy (set by hand in App Store Connect): Data Not Collected. Box art lookups send a game title to
 # the libretro thumbnail server; nothing is linked to the person or stored by the developer.
 # Screenshots: 6.9" iPhone (1320 x 2868), from the Simulator with free homebrew test games only
-# (docs/app-store/homebrew.md). To take them again, run
-# `mercurius-agent turn run sim-retroplay --device "iPhone 17 Pro Max" -- Scripts/app-store-screenshots.sh`
-# (fresh install with only the homebrew games, AppStoreScreenshotsUITests with the status bar at 9:41, into
-# build/app-store-screenshots/). Look at each shot, copy them to screenshots/, then run `shots`.
+# (docs/app-store/homebrew.md). Regenerate with `Scripts/app-store-screenshots.sh` on an iPhone 17 Pro Max
+# Simulator (fresh install with only the homebrew games, AppStoreScreenshotsUITests with the status bar at
+# 9:41, into build/app-store-screenshots/). Look at each shot, copy them to screenshots/, then run `shots`.
 
 bundle_id = "com.danielzn.retroplay"
 profile = "RetroPlay App Store"
