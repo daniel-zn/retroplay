@@ -104,15 +104,6 @@ public final class BridgeDriver: NativeEmulatorDriver {
     deinit { tearDown() }
 }
 
-/// Copies a bridge's RGBA frame (nil or empty when there is none yet) into `frame`.
-private func copyFrame(_ frame: VideoFrameBuffer, _ read: (UnsafeMutablePointer<Int32>, UnsafeMutablePointer<Int32>) -> UnsafePointer<UInt8>?) -> Bool {
-    var w: Int32 = 0
-    var h: Int32 = 0
-    guard let src = read(&w, &h), w > 0, h > 0 else { return false }
-    memcpy(frame.prepare(width: Int(w), height: Int(h)), src, Int(w) * Int(h) * 4)
-    return true
-}
-
 extension BridgeDriver {
     /// Options RetroPlay pins over a libretro core's defaults.
     static func libretroOptions(for system: SystemID) -> [String: String] {
@@ -121,12 +112,43 @@ extension BridgeDriver {
             // iOS apps can't run generated code: interpreter only. A real BIOS in BIOS/ is
             // used when present; otherwise the core's built-in replacement.
             return ["pcsx_rearmed_drc": "disabled", "pcsx_rearmed_bios": "auto"]
+        case .n64:
+            #if targetEnvironment(simulator)
+            let rdp = "angrylion", rsp = "cxd4"
+            #else
+            let rdp = "gliden64", rsp = "hle"
+            #endif
+            return [
+                "mupen64plus-rdp-plugin": rdp,
+                "mupen64plus-rsp-plugin": rsp,
+                "mupen64plus-cpucore": "cached_interpreter",
+                "mupen64plus-astick-sensitivity": "100",
+                "mupen64plus-astick-deadzone": "0",
+                "mupen64plus-alt-map": "True",
+                "mupen64plus-ThreadedRenderer": "False",
+                "mupen64plus-pak1": "memory",
+                "mupen64plus-EnableFBEmulation": "True",
+            ]
         default:
             return [:]
         }
     }
 
-    /// A libretro core, its saves in Saves/<system>/ and BIOS files in BIOS/.
+    private static let n64ToRetroPad: [(N64Input, RetroPadInput)] = [
+        (.dpadRight, .right), (.dpadLeft, .left), (.dpadDown, .down), (.dpadUp, .up),
+        (.start, .start), (.l, .select), (.z, .l2), (.b, .y), (.a, .b),
+        (.cRight, .r), (.cLeft, .l), (.cDown, .a), (.cUp, .x), (.r, .r2),
+    ]
+
+    /// Map RetroPlay N64Input (m64p BUTTON bits) to libretro joypad bits (alt-map layout).
+    private static func n64Joypad(_ raw: UInt32) -> UInt32 {
+        let n64 = N64Input(rawValue: raw)
+        return n64ToRetroPad.reduce(RetroPadInput()) { mask, pair in
+            n64.contains(pair.0) ? mask.union(pair.1) : mask
+        }.rawValue
+    }
+
+    /// A libretro core, its saves in Saves/<system>/ and BIOS/system files in BIOS/.
     public static func libretro(_ system: SystemID) -> BridgeDriver {
         BridgeDriver(system: system, coreName: "The \(system.displayName) core", stateName: system.displayName, calls: Calls(
             create: { saves in
@@ -144,32 +166,27 @@ extension BridgeDriver {
             load: { h, rom, save, reason in LibretroHost_Load(h, rom, save, &reason) },
             frameRate: LibretroHost_FrameRate,
             sampleRate: LibretroHost_SampleRate,
-            setInput: { LibretroHost_SetInput($0, $1.buttons, $1.analogX, $1.analogY) },
+            setInput: { h, input in
+                let buttons = system == .n64 ? n64Joypad(input.buttons) : input.buttons
+                LibretroHost_SetInput(h, buttons, input.analogX, input.analogY)
+            },
             runFrame: LibretroHost_RunFrame,
             readAudio: LibretroHost_ReadAudio,
-            copyVideo: { h, frame in copyFrame(frame) { LibretroHost_Frame(h, $0, $1) } },
+            copyVideo: { h, frame in
+                var w: Int32 = 0
+                var hgt: Int32 = 0
+                guard LibretroHost_PendingFrameSize(h, &w, &hgt), w > 0, hgt > 0 else { return false }
+                let width = Int(w), height = Int(hgt)
+                let dst = frame.prepare(width: width, height: height)
+                var copiedW: Int32 = 0
+                var copiedH: Int32 = 0
+                let n = LibretroHost_CopyRGBA(h, dst, width * height * 4, &copiedW, &copiedH)
+                return n > 0 && copiedW == w && copiedH == hgt
+            },
             flush: LibretroHost_FlushSaveData,
             saveState: LibretroHost_SaveState,
             loadState: LibretroHost_LoadState,
             destroy: LibretroHost_Destroy
-        ))
-    }
-
-    /// mupen64plus-next through its own libretro host (GLES rendering, the N64 option overrides).
-    public static func n64() -> BridgeDriver {
-        BridgeDriver(system: .n64, coreName: "The N64 core", stateName: "N64", calls: Calls(
-            create: { _ in N64Host_Create() },
-            load: { h, rom, save, _ in N64Host_LoadROM(h, rom, save) },
-            frameRate: N64Host_FrameRate,
-            sampleRate: N64Host_SampleRate,
-            setInput: { N64Host_SetKeys($0, $1.buttons, $1.analogX, $1.analogY) },
-            runFrame: N64Host_RunFrame,
-            readAudio: N64Host_ReadAudio,
-            copyVideo: { h, frame in copyFrame(frame) { N64Host_Frame(h, $0, $1) } },
-            flush: N64Host_FlushSaveData,
-            saveState: N64Host_SaveState,
-            loadState: N64Host_LoadState,
-            destroy: N64Host_Destroy
         ))
     }
 

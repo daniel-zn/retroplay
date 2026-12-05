@@ -8,13 +8,13 @@
 extern "C" {
 #endif
 
-/// A software-rendered libretro core loaded from an embedded framework with dlopen.
-/// Each core is its own image, so several cores' `retro_*` symbols never collide.
+/// A libretro core (software or OpenGL ES hardware rendered) loaded from an embedded framework
+/// with dlopen so several cores' `retro_*` symbols never collide.
 /// All calls must come from RetroPlay's emulation thread; one game runs at a time.
 typedef struct LibretroHost LibretroHost;
 
 /// `frameworkName` is the bundle name inside the app's Frameworks folder (e.g. "nestopia").
-/// `systemDir` holds BIOS files; `saveDir` is where cores that write their own files put them.
+/// `systemDir` holds BIOS / core data files; `saveDir` is where cores that write files put them.
 LibretroHost* LibretroHost_Create(const char* frameworkName, const char* systemDir, const char* saveDir);
 void LibretroHost_Destroy(LibretroHost* h);
 
@@ -29,11 +29,12 @@ bool LibretroHost_Load(LibretroHost* h, const char* path, const char* sramPath, 
 /// Sticks are −1…1 with Y up-positive.
 void LibretroHost_SetInput(LibretroHost* h, uint32_t joypad, float leftX, float leftY);
 void LibretroHost_RunFrame(LibretroHost* h);
-void LibretroHost_Reset(LibretroHost* h);
 
-/// The newest frame as tightly packed RGBA8 (valid until the next RunFrame), or NULL when none
-/// came since the last call (the core repeated its frame): the screen keeps what it shows.
-const uint8_t* LibretroHost_Frame(LibretroHost* h, int* outW, int* outH);
+/// True if a new frame is waiting (a repeated frame doesn't count); sets its width and height.
+bool LibretroHost_PendingFrameSize(LibretroHost* h, int* outW, int* outH);
+/// Copy the pending frame directly into `outRGBA` (tightly packed RGBA8, `outCapacity` bytes).
+/// For GLES hardware frames, flips readback straight into `outRGBA`. Returns bytes written, or 0.
+size_t LibretroHost_CopyRGBA(LibretroHost* h, uint8_t* outRGBA, size_t outCapacity, int* outW, int* outH);
 /// Drain interleaved stereo Int16 audio. Returns frames written.
 int LibretroHost_ReadAudio(LibretroHost* h, int16_t* out, int maxFrames);
 double LibretroHost_FrameRate(LibretroHost* h);

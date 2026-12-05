@@ -139,12 +139,6 @@ void MelonDS_RunFrame(MelonDSHandle* h) {
     if (h && h->nds) h->nds->RunFrame();
 }
 
-void MelonDS_Reset(MelonDSHandle* h) {
-    if (!h || !h->nds || h->romPath.empty()) return;
-    MelonDS_FlushSave(h);
-    bootCart(h);
-}
-
 static void convertFramebuffer(const u32* src, uint8_t* dst, int pixels) {
     // SoftRenderer ExpandColor writes BGRA (A in high byte). Emit RGBA8.
     int i = 0;

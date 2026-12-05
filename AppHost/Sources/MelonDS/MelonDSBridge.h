@@ -18,7 +18,6 @@ bool MelonDS_LoadROM(MelonDSHandle* h, const char* path, const char* savePath);
 void MelonDS_SetKeyMask(MelonDSHandle* h, uint32_t mask);
 void MelonDS_Touch(MelonDSHandle* h, uint16_t x, uint16_t y, bool pressed);
 void MelonDS_RunFrame(MelonDSHandle* h);
-void MelonDS_Reset(MelonDSHandle* h);
 /// Copies stacked top+bottom screens as RGBA8 (256x384). Returns byte length or 0.
 size_t MelonDS_CopyRGBA(MelonDSHandle* h, void* outRGBA, size_t outCapacity, int* outW, int* outH);
 /// Drain interleaved stereo Int16 audio at MelonDS_SampleRate. Returns frames written.

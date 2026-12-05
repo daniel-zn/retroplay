@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import Foundation
 import IOSurface
+import os
 import RetroPlayCore
 
 /// PPSSPP (IR interpreter; Vulkan on MoltenVK, or the software renderer if the device can't).
@@ -10,7 +11,7 @@ public final class PPSSPPNativeDriver: NativeEmulatorDriver {
     private var bridge: UnsafeMutableRawPointer?
     private var lastButtons: UInt32 = .max
     private var lastAnalog: (Float, Float) = (.nan, .nan)
-    private let frames = PSPFrameSink()
+    private let frames = OSAllocatedUnfairLock<VideoFrameStore?>(initialState: nil)
     private var framesSinceScaleCheck = 0
     private var renderScale = 0
     /// How often (in frames) the internal resolution is matched to the screen again. Also
@@ -37,20 +38,20 @@ public final class PPSSPPNativeDriver: NativeEmulatorDriver {
         bridge = created
         rp_ppsspp_set_frame_callback(created, { context, surface in
             guard let context, let surface else { return }
-            let sink = Unmanaged<PSPFrameSink>.fromOpaque(context).takeUnretainedValue()
-            sink.publish(Unmanaged<IOSurface>.fromOpaque(surface).takeUnretainedValue())
-        }, Unmanaged.passUnretained(frames).toOpaque())
+            let driver = Unmanaged<PPSSPPNativeDriver>.fromOpaque(context).takeUnretainedValue()
+            let store = driver.frames.withLock { $0 }
+            store?.publish(surface: Unmanaged<IOSurface>.fromOpaque(surface).takeUnretainedValue())
+        }, Unmanaged.passUnretained(self).toOpaque())
         renderScale = 0
         updateRenderScale()
 
-        var err = [CChar](repeating: 0, count: 1024)
-        let ok = url.path.withCString { pathPtr in
-            rp_ppsspp_load(created, pathPtr, &err, err.count)
-        }
-        if !ok {
-            let message = String(cString: err)
+        do {
+            try callBridge(url.path, fallback: "PPSSPP could not load this game") { pathPtr, err, len in
+                rp_ppsspp_load(created, pathPtr, err, len)
+            }
+        } catch {
             tearDown()
-            throw EmulatorCoreError.romLoadFailed(message.isEmpty ? "PPSSPP could not load this game" : message)
+            throw error
         }
         lastButtons = .max
         lastAnalog = (.nan, .nan)
@@ -76,7 +77,7 @@ public final class PPSSPPNativeDriver: NativeEmulatorDriver {
     }
 
     public func attachVideo(_ store: VideoFrameStore) {
-        frames.store = store
+        frames.withLock { $0 = store }
         updateRenderScale()
     }
 
@@ -93,7 +94,7 @@ public final class PPSSPPNativeDriver: NativeEmulatorDriver {
     private func updateRenderScale() {
         framesSinceScaleCheck = 0
         guard let bridge else { return }
-        let display = frames.store?.largestDisplaySize ?? .zero
+        let display = frames.withLock { $0 }?.largestDisplaySize ?? .zero
         let scale = PSPRenderResolution.current().scale(forDisplayPixels: display)
         if scale != renderScale {
             renderScale = scale
@@ -128,29 +129,28 @@ public final class PPSSPPNativeDriver: NativeEmulatorDriver {
 
     public func saveState(to url: URL) throws {
         guard let bridge else { throw EmulatorCoreError.notRunning }
-        var err = [CChar](repeating: 0, count: 1024)
-        let ok = url.path.withCString { pathPtr in
-            rp_ppsspp_save_state(bridge, pathPtr, &err, err.count)
-        }
-        if !ok {
-            let message = String(cString: err)
-            throw EmulatorCoreError.romLoadFailed(message.isEmpty ? "PPSSPP save state failed" : message)
-        }
+        try callBridge(url.path, fallback: "PPSSPP save state failed") { rp_ppsspp_save_state(bridge, $0, $1, $2) }
     }
 
     public func loadState(from url: URL) throws {
         guard let bridge else { throw EmulatorCoreError.notRunning }
-        var err = [CChar](repeating: 0, count: 1024)
-        let ok = url.path.withCString { pathPtr in
-            rp_ppsspp_load_state(bridge, pathPtr, &err, err.count)
-        }
-        if !ok {
-            let message = String(cString: err)
-            throw EmulatorCoreError.romLoadFailed(message.isEmpty ? "PPSSPP load state failed" : message)
-        }
+        try callBridge(url.path, fallback: "PPSSPP load state failed") { rp_ppsspp_load_state(bridge, $0, $1, $2) }
         // The restored game has its own idea of held buttons; resend ours next frame.
         lastButtons = .max
         lastAnalog = (.nan, .nan)
+    }
+
+    private func callBridge(
+        _ path: String,
+        fallback: String,
+        _ call: (UnsafePointer<CChar>, UnsafeMutablePointer<CChar>, Int) -> Bool
+    ) throws {
+        var err = [CChar](repeating: 0, count: 1024)
+        let ok = path.withCString { call($0, &err, err.count) }
+        if !ok {
+            let message = String(cString: err)
+            throw EmulatorCoreError.romLoadFailed(message.isEmpty ? fallback : message)
+        }
     }
 
     /// The PSP CPU stopped on an unrecoverable error; frames no longer advance.
@@ -169,22 +169,8 @@ public final class PPSSPPNativeDriver: NativeEmulatorDriver {
             rp_ppsspp_destroy(bridge)
         }
         bridge = nil
+        frames.withLock { $0 = nil }
     }
 
     deinit { tearDown() }
-}
-
-/// Where PPSSPP's present thread hands finished GPU frames.
-private final class PSPFrameSink: @unchecked Sendable {
-    private let lock = NSLock()
-    private weak var storage: VideoFrameStore?
-
-    var store: VideoFrameStore? {
-        get { lock.withLock { storage } }
-        set { lock.withLock { storage = newValue } }
-    }
-
-    func publish(_ surface: IOSurface) {
-        store?.publish(surface: surface)
-    }
 }
