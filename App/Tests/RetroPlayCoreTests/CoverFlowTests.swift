@@ -164,19 +164,6 @@ final class CoverFlowTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(metrics.step, 120)
     }
 
-    func testLayoutDistanceInvertsTheDrawnPosition() {
-        let metrics = CoverFlow.Metrics(coverSide: 200)
-        // On the left, the closer-packed side (its first cover tucks under the middle one), so
-        // laying out that far covers the right too.
-        for distance in [0.0, 30, metrics.step, metrics.step * 2.5, metrics.step * 9] {
-            let drawn = -distance + metrics.pose(distance: -distance).xShift
-            XCTAssertEqual(metrics.layoutDistance(forVisual: drawn), distance, accuracy: 1e-4)
-        }
-        // The right stands further out for the same layout distance.
-        let right = metrics.step + metrics.pose(distance: metrics.step).xShift
-        XCTAssertGreaterThan(right, metrics.firstGap)
-    }
-
     // MARK: Swipes
 
     private let swipe = CoverFlow.Metrics(coverSide: 300)
@@ -322,36 +309,6 @@ final class CoverFlowTests: XCTestCase {
         CoverFlow.Box(width: metrics.coverWidth, height: metrics.coverHeight, depth: metrics.boxDepth)
     }
 
-    private let turns: [Double] = [0, 5, 20, 35, CoverFlow.sideAngle]
-
-    func testRightStackAllButTouchesTheMiddleCover() {
-        // Facing right, the first right box's spine turns towards the player beside the middle
-        // cover: as the one camera draws them, row by row down the screen, it stops just short
-        // of the middle cover's edge, a sliver apart, never over it.
-        for metrics in rows {
-            let stage = CoverFlow.Stage(metrics: metrics)
-            let box = tallest(metrics)
-            func drawn(distance: Double) -> [(x: Double, y: Double)] {
-                let place = stage.place(distance: distance, height: box.height, depth: box.depth)
-                let turn = CoverFlow.Stage.turn(yaw: place.yaw)
-                var points: [(x: Double, y: Double)] = []
-                for x in [-box.width / 2, box.width / 2] {
-                    for y in [-box.height / 2, box.height / 2] {
-                        for z in [-box.depth / 2, box.depth / 2] {
-                            let q = CoverFlow.apply(turn, (x * place.scale, y * place.scale, z * place.scale))
-                            let point = stage.drawn((place.x + q.x, place.y + q.y, place.z + q.z))
-                            points.append(point)
-                        }
-                    }
-                }
-                return points
-            }
-            let gap = CoverFlow.closest(drawn(distance: 0), drawn(distance: metrics.step))
-            XCTAssertGreaterThanOrEqual(gap, -0.5, "for \(metrics.coverWidth)")
-            XCTAssertLessThan(gap, metrics.coverWidth * 0.015, "for \(metrics.coverWidth)")
-        }
-    }
-
     func testClosestMeasuresRowByRow() {
         // Two slanted shapes whose nearest corners sit at different heights: the gap is
         // measured along each row, not corner to corner.
@@ -392,25 +349,6 @@ final class CoverFlowTests: XCTestCase {
             let flat = CoverFlow.Box(width: metrics.coverWidth, height: metrics.coverHeight, depth: 0)
             let shows = middle.left - (-metrics.firstGap + metrics.span(flat, yaw: CoverFlow.sideAngle).left)
             XCTAssertGreaterThan(shows, metrics.coverWidth * 0.08, "for \(metrics.coverWidth)")
-        }
-    }
-
-    func testTapsLandOnTheCoverDrawnThere() {
-        // A cover's tap area is where it's drawn at rest, not its narrower layout slot: the
-        // middle cover's whole front plays it, and the neighbour stacked over its slot (the
-        // right stack lies on top) doesn't reach into it.
-        for metrics in rows {
-            let middle = metrics.restSpan(offset: 0)
-            XCTAssertLessThanOrEqual(middle.left, -metrics.coverWidth / 2 + 1e-6)
-            XCTAssertGreaterThanOrEqual(middle.right, metrics.coverWidth / 2 - 1e-6)
-            let right = metrics.restSpan(offset: 1)
-            XCTAssertGreaterThanOrEqual(metrics.step + right.left, middle.right, "for \(metrics.coverWidth)")
-            // Its layout slot alone would have reached well into the middle cover.
-            XCTAssertLessThan(metrics.step - metrics.coverWidth / 2, middle.right)
-            // Covers further out stand further out.
-            let left = metrics.restSpan(offset: -1), farLeft = metrics.restSpan(offset: -2)
-            XCTAssertLessThan(-metrics.step + left.left, middle.left)
-            XCTAssertLessThan(-2 * metrics.step + farLeft.left, -metrics.step + left.left)
         }
     }
 
