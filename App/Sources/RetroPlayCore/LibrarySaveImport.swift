@@ -1310,6 +1310,7 @@ enum CoordinatedRead {
     private static let queue: OperationQueue = {
         let q = OperationQueue()
         q.name = "RetroPlay.CoordinatedRead"
+        q.qualityOfService = .userInteractive
         return q
     }()
 
