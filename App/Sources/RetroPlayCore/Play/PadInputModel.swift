@@ -1,19 +1,34 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import SwiftUI
+import Foundation
 import Observation
-import RetroPlayCore
 
 /// What the multi-touch surface is holding right now.
-struct PadTouchOutput: Equatable, Sendable {
-    var buttons: UInt32 = 0
+public struct PadTouchOutput: Equatable, Sendable {
+    public var buttons: UInt32 = 0
     /// −1…1, Y up-positive.
-    var stickX: Float = 0
-    var stickY: Float = 0
-    var touchX: UInt16 = 0
-    var touchY: UInt16 = 0
-    var touching = false
+    public var stickX: Float = 0
+    public var stickY: Float = 0
+    public var touchX: UInt16 = 0
+    public var touchY: UInt16 = 0
+    public var touching = false
 
-    static let idle = PadTouchOutput()
+    public static let idle = PadTouchOutput()
+
+    public init(
+        buttons: UInt32 = 0,
+        stickX: Float = 0,
+        stickY: Float = 0,
+        touchX: UInt16 = 0,
+        touchY: UInt16 = 0,
+        touching: Bool = false
+    ) {
+        self.buttons = buttons
+        self.stickX = stickX
+        self.stickY = stickY
+        self.touchX = touchX
+        self.touchY = touchY
+        self.touching = touching
+    }
 }
 
 /// Merges on-screen touch, physical controllers and keyboard into one
@@ -24,23 +39,23 @@ struct PadTouchOutput: Equatable, Sendable {
 /// DS-screen move doesn't re-render the buttons.
 @MainActor
 @Observable
-final class PadInputModel {
-    let system: SystemID
+public final class PadInputModel {
+    public let system: SystemID
 
     @ObservationIgnored private var touch = PadTouchOutput.idle
     @ObservationIgnored private var physical = PhysicalPadState.neutral
     /// Union of every source, for button highlights.
-    private(set) var buttons: UInt32 = 0
+    public private(set) var buttons: UInt32 = 0
     /// Stick position for the on-screen nub (touch wins while a finger is on it).
-    private(set) var stick = SIMD2<Float>.zero
+    public private(set) var stick = SIMD2<Float>.zero
     /// Bumped by `releaseAll()` so the touch surface can re-apply fingers still held.
-    private(set) var releaseCount = 0
+    public private(set) var releaseCount = 0
 
     /// Called with the merged state whenever anything changes.
-    @ObservationIgnored var onChange: ((EmulatorInputState) -> Void)?
+    @ObservationIgnored public var onChange: ((EmulatorInputState) -> Void)?
     @ObservationIgnored private var lastSent = EmulatorInputState.neutral
 
-    init(system: SystemID) {
+    public init(system: SystemID) {
         self.system = system
     }
 
@@ -48,11 +63,11 @@ final class PadInputModel {
         ControllerMapping.map(physical, for: system)
     }
 
-    func isHeld(_ bits: UInt32) -> Bool {
+    public func isHeld(_ bits: UInt32) -> Bool {
         bits != 0 && buttons & bits == bits
     }
 
-    var state: EmulatorInputState {
+    public var state: EmulatorInputState {
         let mapped = physicalMapped
         let useTouchStick = touch.stickX != 0 || touch.stickY != 0
         return EmulatorInputState(
@@ -65,20 +80,20 @@ final class PadInputModel {
         )
     }
 
-    func applyTouch(_ output: PadTouchOutput) {
+    public func applyTouch(_ output: PadTouchOutput) {
         guard output != touch else { return }
         touch = output
         publish()
     }
 
-    func applyPhysical(_ pad: PhysicalPadState) {
+    public func applyPhysical(_ pad: PhysicalPadState) {
         guard pad != physical else { return }
         physical = pad
         publish()
     }
 
     /// Drop everything (menu opened, app backgrounded) so nothing stays stuck down.
-    func releaseAll() {
+    public func releaseAll() {
         touch = .idle
         physical = .neutral
         releaseCount &+= 1
@@ -86,7 +101,7 @@ final class PadInputModel {
     }
 
     /// Hold `bits` for `duration` (accessibility / smoke tests).
-    func pulse(_ bits: UInt32, duration: Duration = .milliseconds(150)) {
+    public func pulse(_ bits: UInt32, duration: Duration = .milliseconds(150)) {
         var down = touch
         down.buttons |= bits
         applyTouch(down)

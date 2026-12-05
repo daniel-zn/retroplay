@@ -43,6 +43,12 @@ public final class GameImports: ObservableObject {
 
     public var isRunning: Bool { items.contains(where: \.isRunning) }
 
+    /// Whether the library's Imports button should remain visible: while any import is
+    /// in flight, or while the player has the Imports status popover open on screen.
+    public static func showsButton(importsInProgress: Int, statusOnScreen: Bool) -> Bool {
+        importsInProgress > 0 || statusOnScreen
+    }
+
     /// The player's cancel: the copy stops and leaves nothing behind.
     public func cancel(_ id: UUID) {
         cancellations[id]?.cancel()
@@ -75,7 +81,7 @@ public final class GameImports: ObservableObject {
         return control
     }
 
-    private func update(_ id: UUID, copied: Int64, total: Int64?) {
+    func update(_ id: UUID, copied: Int64, total: Int64?) {
         guard let index = items.firstIndex(where: { $0.id == id }), items[index].isRunning else { return }
         items[index].state = .copying
         items[index].copied = copied

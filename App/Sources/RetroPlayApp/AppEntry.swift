@@ -265,7 +265,7 @@ public struct RetroPlayRootView: View {
         .onChange(of: colorScheme) { _, scheme in
             RetroPlayNavigationBarChrome.apply(colorScheme: scheme)
         }
-        .onChange(of: store.importsInProgress > 0 || importStatusOnScreen) { _, shows in
+        .onChange(of: GameImports.showsButton(importsInProgress: store.importsInProgress, statusOnScreen: importStatusOnScreen)) { _, shows in
             withAnimation { showsImports = shows }
         }
         .onReceive(NotificationCenter.default.publisher(
