@@ -377,7 +377,7 @@ public struct SaveGameImporter: Sendable {
                     "\(folder.path.joined(separator: "/")) couldn't be read\(error.map { ": \($0.localizedDescription)" } ?? ".")"
                 )
             }
-        ) { folder, children in
+        ) { folder, children, _ in
             let here = target.map { folder.path.dropFirst().reduce($0) { $0.appendingPathComponent($1) } }
             var subfolders: [FolderWalk.Child] = []
             for child in children {

@@ -172,7 +172,8 @@ final class SaveImportPropertyTests: XCTestCase {
                                         maxCandidates: g.int(1...12))
             let result = SaveFolderScanner.scan([layout.pick], limits: limits)
             let got = paths(found(result))
-            XCTAssertTrue(got.isSubset(of: paths(layout.expected)))
+            let extra = got.subtracting(paths(layout.expected))
+            XCTAssertTrue(extra.isEmpty, "unexpected \(extra) under \(limits) (truncated=\(result.truncated))")
             if got != paths(layout.expected) {
                 XCTAssertTrue(result.truncated, "missed \(paths(layout.expected).subtracting(got)) under \(limits)")
             }

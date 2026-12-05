@@ -313,9 +313,9 @@ public enum SaveFolderScanner {
                 // Not downloaded, no permission: reported, and the walk goes on with the rest.
                 result.skipped.append(readError(folder.path.joined(separator: "/"), error))
             }
-        ) { folder, children in
+        ) { folder, children, completeListing in
             let displayPath = folder.path.joined(separator: "/")
-            switch folderDecision(folder, children: children) {
+            switch folderDecision(folder, children: children, completeListing: completeListing) {
             case .pspSave(let modified):
                 guard result.candidates.count < limits.maxCandidates else { throw FolderWalk.Truncated() }
                 result.candidates.append(SaveImportCandidate(
@@ -331,6 +331,8 @@ public enum SaveFolderScanner {
                 return []
             case .otherSystem:
                 result.otherSystemSaves += 1
+                return []
+            case .truncated:
                 return []
             case nil:
                 break
@@ -382,6 +384,9 @@ public enum SaveFolderScanner {
         case skip(String)
         /// A whole save of another system (one game's Vita save, a Wii U account).
         case otherSystem
+        /// Listing hit the entry budget before folder-level metadata (PARAM.SFO / sce_sys)
+        /// could be ruled out; stop without misclassifying internal files as standalone saves.
+        case truncated
     }
 
     /// Vita title IDs (PCSA00017, with their sce_sys folder) and Wii U account folders
@@ -397,15 +402,21 @@ public enum SaveFolderScanner {
     /// in any case, with a PARAM.SFO), a folder to skip whole (a PSP-looking slot without
     /// PARAM.SFO, a PARAM.SFO under a name that isn't a save's), another system's save (a
     /// Vita title folder with sce_sys, a Wii U account folder), or nil to look inside.
-    private static func folderDecision(_ folder: FolderWalk.Folder, children: [FolderWalk.Child]) -> FolderDecision? {
+    private static func folderDecision(
+        _ folder: FolderWalk.Folder,
+        children: [FolderWalk.Child],
+        completeListing: Bool
+    ) -> FolderDecision? {
         let name = folder.url.lastPathComponent
         let param = children.first { $0.name.uppercased() == "PARAM.SFO" && $0.item.kind == .file }
-        if matches(vitaTitleID, name), children.contains(where: { $0.name.lowercased() == "sce_sys" }) {
-            return .otherSystem
+        if matches(vitaTitleID, name) {
+            if children.contains(where: { $0.name.lowercased() == "sce_sys" }) { return .otherSystem }
+            if !completeListing { return .truncated }
         }
         if matches(wiiUAccount, name) { return .otherSystem }
         if SaveGameImporter.isValidPSPSaveFolderName(name.uppercased()) {
             if let param { return .pspSave(modified: param.item.modified) }
+            if !completeListing { return .truncated }
             if name == name.uppercased() {
                 let listed = children.count == 1 ? "1 entry listed" : "\(children.count) entries listed"
                 return .skip("\(SaveGameImportError.missingPSPMetadata.localizedDescription) (\(listed))")
@@ -1354,7 +1365,7 @@ enum FolderWalk {
         fileManager: FileManager,
         cancellation: ImportCancellation,
         unreadable: (Folder, Error?) throws -> Void,
-        visit: (Folder, [Child]) throws -> [Child]
+        visit: (Folder, [Child], Bool) throws -> [Child]
     ) throws -> Bool {
         var complete = true
         var queue = [Folder(url: root, path: [root.lastPathComponent])]
@@ -1381,7 +1392,7 @@ enum FolderWalk {
             scanLog.notice("RP_SCAN listed \(listing.children.count, privacy: .public) entries at depth \(folder.path.count, privacy: .public)")
             budget.entries -= listing.children.count
             if listing.exhausted { complete = false }
-            for sub in try visit(folder, listing.children) {
+            for sub in try visit(folder, listing.children, !listing.exhausted) {
                 if folder.path.count >= maxDepth {
                     complete = false
                 } else {

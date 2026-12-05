@@ -121,6 +121,36 @@ final class SaveImportWalkTests: XCTestCase {
         XCTAssertTrue(scan.truncated)
     }
 
+    /// Truncating a PSP slot folder's listing before PARAM.SFO neither misclassifies its internal .sav files as standalone battery saves nor falsely reports missing metadata.
+    func testTruncatedPSPSlotListingDoesNotMisclassifyInternalSavesOrReportMissingMetadata() throws {
+        let mixedSlot = root.appendingPathComponent("PickMixed/uCjS10001Slot", isDirectory: true)
+        let mixedSav = try write("PickMixed/uCjS10001Slot/SLOT.SAV", count: 32)
+        let mixedParam = try write("PickMixed/uCjS10001Slot/PARAM.SFO", count: 16)
+        let upperSlot = root.appendingPathComponent("PickUpper/UCJS10001SLOT", isDirectory: true)
+        let upperSav = try write("PickUpper/UCJS10001SLOT/SLOT.SAV", count: 32)
+        let upperParam = try write("PickUpper/UCJS10001SLOT/PARAM.SFO", count: 16)
+
+        FolderWalk.bulkListing = { folder in
+            switch folder.lastPathComponent {
+            case mixedSlot.lastPathComponent: return [mixedSav, mixedParam]
+            case upperSlot.lastPathComponent: return [upperSav, upperParam]
+            default: return nil
+            }
+        }
+        defer { FolderWalk.bulkListing = nil }
+
+        // Budget of 3: 1 for Pick*, 1 for slot folder, 1 for SLOT.SAV — stops before PARAM.SFO.
+        let mixedScan = SaveFolderScanner.scan([root.appendingPathComponent("PickMixed")], limits: SaveScanLimits(maxEntries: 3))
+        XCTAssertTrue(mixedScan.truncated)
+        XCTAssertTrue(mixedScan.candidates.isEmpty, "internal SLOT.SAV must not become a battery save: \(mixedScan.candidates)")
+        XCTAssertTrue(mixedScan.skipped.isEmpty, "truncated listing must not emit skip errors: \(mixedScan.skipped)")
+
+        let upperScan = SaveFolderScanner.scan([root.appendingPathComponent("PickUpper")], limits: SaveScanLimits(maxEntries: 3))
+        XCTAssertTrue(upperScan.truncated)
+        XCTAssertTrue(upperScan.candidates.isEmpty)
+        XCTAssertTrue(upperScan.skipped.isEmpty, "truncated uppercase slot must not claim missing PARAM.SFO: \(upperScan.skipped)")
+    }
+
     // MARK: 5. One cancel flag, seen during a read
 
     func testCancellingEndsAReadWhoseBodyIsStillWorking() throws {
