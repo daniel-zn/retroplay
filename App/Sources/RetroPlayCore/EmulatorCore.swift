@@ -225,7 +225,7 @@ public final class NativeEmulatorCore: EmulatorCore, @unchecked Sendable {
             // Write to a temp file first so a failed save never destroys the previous one.
             let temp = url.appendingPathExtension("tmp")
             try? FileManager.default.removeItem(at: temp)
-            try session.driver.saveState(to: temp)
+            try Perf.measure("StateSave") { try session.driver.saveState(to: temp) }
             if FileManager.default.fileExists(atPath: url.path) {
                 _ = try FileManager.default.replaceItemAt(url, withItemAt: temp)
             } else {
@@ -240,7 +240,7 @@ public final class NativeEmulatorCore: EmulatorCore, @unchecked Sendable {
         }
         try await thread.perform { [self] in
             guard let session else { throw EmulatorCoreError.notRunning }
-            try session.driver.loadState(from: url)
+            try Perf.measure("StateLoad") { try session.driver.loadState(from: url) }
             session.resetClock()
         }
     }

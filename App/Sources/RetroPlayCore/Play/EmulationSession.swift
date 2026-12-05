@@ -106,11 +106,13 @@ final class EmulationSession: @unchecked Sendable {
         driver.setInput(input.load())
         let steps = fastForward ? Self.fastForwardMultiplier : 1
         for _ in 0..<steps {
-            driver.runFrame()
-            drainAudio(discard: fastForward || !audioEnabled)
+            Perf.measure("EmuCore") { driver.runFrame() }
+            Perf.measure("EmuHost") { drainAudio(discard: fastForward || !audioEnabled) }
         }
-        if driver.copyVideo(into: frameBuffer) {
-            video.publish(frameBuffer)
+        Perf.measure("EmuHost") {
+            if driver.copyVideo(into: frameBuffer) {
+                video.publish(frameBuffer)
+            }
         }
 
         let rate = driver.audioSampleRate

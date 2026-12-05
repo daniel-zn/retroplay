@@ -12,7 +12,19 @@ public struct SavePaths: Sendable {
     /// With no `documentsURL`, both roots are the real sandbox folders. An injected
     /// `documentsURL` (tests) without `supportURL` keeps app data in a hidden folder inside it,
     /// so each temporary root stays self-contained.
+    #if DEBUG
+    /// Debug builds: the roots used in place of the real sandbox folders (`PerfFixture`).
+    nonisolated(unsafe) public static var testRoots: (documents: URL, support: URL)?
+    #endif
+
     public init(fileManager: FileManager = .default, documentsURL: URL? = nil, supportURL: URL? = nil) {
+        #if DEBUG
+        if documentsURL == nil, supportURL == nil, let roots = Self.testRoots {
+            self.documentsURL = roots.documents
+            self.supportURL = roots.support
+            return
+        }
+        #endif
         let documents = documentsURL
             ?? fileManager.urls(for: .documentDirectory, in: .userDomainMask)[0]
         self.documentsURL = documents

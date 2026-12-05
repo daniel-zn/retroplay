@@ -526,12 +526,15 @@ public final class PlaySession {
         guard core == nil, !didLeave else { return }
         let token = sessionToken
         phase = .loading
+        let started = Perf.Span("GameStart")
         let instance = environment.makeCore()
         environment.routeInput(instance)
 
         do {
             try environment.validateROM()
+            let loading = Perf.Span("RomLoad")
             try await instance.loadROM(at: romURL, saves: paths)
+            loading.end()
         } catch {
             guard token.isCurrent(live: sessionToken) else { return }
             phase = .failed(error.localizedDescription)
@@ -578,6 +581,13 @@ public final class PlaySession {
         let audio = environment.audio()
         instance.setAudio(enabled: audio.enabled, respectSilentSwitch: audio.respectSilentSwitch)
         instance.start()
+        #if DEBUG
+        // Game start to first frame, for the speed tests (`library.work`).
+        Task {
+            await environment.waitForFirstFrame(instance) { self.didLeave }
+            if instance.video.frameCount > 0 { started.end() }
+        }
+        #endif
         if autoResume, !resumeBeforeStart {
             await environment.waitForFirstFrame(instance) { self.didLeave }
             guard token.isCurrent(live: sessionToken), !didLeave else { return }

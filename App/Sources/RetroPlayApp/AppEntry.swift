@@ -62,6 +62,9 @@ public struct RetroPlayRootView: View {
     @State private var lastPlayed: [UUID: Date] = [:]
 
     public init() {
+        #if DEBUG
+        PerfFixture.install()
+        #endif
         RetroPlayFont.registerBundledFont()
         RetroPlayFont.applyUIKitAppearance()
     }
@@ -96,7 +99,7 @@ public struct RetroPlayRootView: View {
     }
 
     private var filteredGames: [LibraryGame] {
-        sort.sorted(store.games(matching: systemTab.systemID), lastPlayed: lastPlayed)
+        Perf.measure("LibrarySort") { sort.sorted(store.games(matching: systemTab.systemID), lastPlayed: lastPlayed) }
     }
 
     /// The filters the filter menu and L1 / R1 offer: All, the systems that have games, and
@@ -784,7 +787,8 @@ public struct RetroPlayRootView: View {
         games: [LibraryGame],
         cancellation: ImportCancellation
     ) async -> SaveImportBatch {
-        LibrarySaveImporter().plan(SaveFolderScanner.scan(urls, cancellation: cancellation), games: games)
+        let scan = Perf.measure("SaveScan") { SaveFolderScanner.scan(urls, cancellation: cancellation) }
+        return Perf.measure("SavePlan") { LibrarySaveImporter().plan(scan, games: games) }
     }
 
     /// Ends the scan's session at once (games can start again); the walk stops at its next entry.
