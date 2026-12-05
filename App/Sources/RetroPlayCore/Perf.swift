@@ -119,7 +119,8 @@ public enum PerfFixture {
             try? writeLibrary(games(size), paths: paths)
         }
         if defaults.bool(forKey: "RetroPlayTestLinkGames") {
-            for name in (try? fm.contentsOfDirectory(atPath: real.gamesDirectory.path)) ?? [] where !name.hasPrefix(".") {
+            for name in (try? fm.contentsOfDirectory(atPath: real.gamesDirectory.path)) ?? []
+                where !name.hasPrefix(".") && !name.hasPrefix("Import Test") && !name.hasPrefix("Stalled Test") {
                 let target = paths.gamesDirectory.appendingPathComponent(name)
                 if !fm.fileExists(atPath: target.path) {
                     try? fm.linkItem(at: real.gamesDirectory.appendingPathComponent(name), to: target)
