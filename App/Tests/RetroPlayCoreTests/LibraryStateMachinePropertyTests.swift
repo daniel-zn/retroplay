@@ -197,9 +197,17 @@ private final class LibraryWorld {
         expect(store.importsInProgress == 0, "imports still counted in progress: \(store.importsInProgress)")
         expect(!store.imports.isRunning, "an import still shows as running")
 
-        // Batches run one after another, so each is checked against the library the one
-        // before it left.
-        for (batch, summary) in zip(batches, summaries) {
+        // Concurrent batches read cue sheets off-main before entering the serial queue, so
+        // either batch may enter first; linearizability requires one serial order to match.
+        let pairs = Array(zip(batches, summaries))
+        let orderedPairs: [([Pick], LibraryImportSummary)]
+        if pairs.count == 2 && cancelled.isEmpty && !matchesSerialOrder(pairs, contentsBefore: contentsBefore)
+            && matchesSerialOrder([pairs[1], pairs[0]], contentsBefore: contentsBefore) {
+            orderedPairs = [pairs[1], pairs[0]]
+        } else {
+            orderedPairs = pairs
+        }
+        for (batch, summary) in orderedPairs {
             checkSummary(summary, of: batch, contentsBefore: contentsBefore, cancelled: cancelled)
             for game in summary.added {
                 contentsBefore.insert(fileContents(game) ?? Data())
@@ -207,6 +215,40 @@ private final class LibraryWorld {
                        "new game \(game.relativePath) starts with another game's save")
             }
         }
+    }
+
+    private func matchesSerialOrder(_ pairs: [([Pick], LibraryImportSummary)], contentsBefore: Set<Data>) -> Bool {
+        var seen = contentsBefore
+        for (batch, summary) in pairs {
+            var outcomes: [String: [String]] = [:]
+            for game in summary.added {
+                let name = batch.first { fileContents(game) == (try? Data(contentsOf: $0.url)) }?.url.lastPathComponent ?? "?"
+                outcomes[name, default: []].append("added")
+            }
+            for name in summary.duplicates { outcomes[name, default: []].append("duplicate") }
+            for name in summary.unsupported { outcomes[name, default: []].append("unsupported") }
+            for failure in summary.failed { outcomes[failure.fileName, default: []].append("failed") }
+            for name in summary.cancelled { outcomes[name, default: []].append("cancelled") }
+
+            var expected: [String: [String]] = [:]
+            for pick in batch {
+                let name = pick.url.lastPathComponent
+                let data = (try? Data(contentsOf: pick.url)) ?? Data()
+                let outcome: String
+                switch pick.kind {
+                case .unsupported: outcome = "unsupported"
+                case .loneTrack: outcome = seen.contains(data) ? "duplicate" : "failed"
+                case .cartridge: outcome = seen.contains(data) ? "duplicate" : "added"
+                case .disc(_, let withTrack): outcome = seen.contains(data) ? "duplicate" : (withTrack ? "added" : "failed")
+                }
+                if outcome == "added" { seen.insert(data) }
+                expected[name, default: []].append(outcome)
+            }
+            for (name, names) in expected where (outcomes[name] ?? []).sorted() != names.sorted() {
+                return false
+            }
+        }
+        return true
     }
 
     /// Every pick ends up once: added, a duplicate, unsupported, failed or cancelled. A game is
