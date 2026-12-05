@@ -257,22 +257,33 @@ private:
         SetCurrentThreadName("RPPresentWaiter");
         std::unique_lock<std::mutex> lock(mutex_);
         while (true) {
-            cond_.wait(lock, [this] { return stopWaiter_ || !pending_.empty(); });
-            if (pending_.empty()) return;  // stopping, nothing left
+            cond_.wait(lock, [this] { return stopWaiter_.load(std::memory_order_acquire) || !pending_.empty(); });
+            if (stopWaiter_.load(std::memory_order_acquire) || pending_.empty()) return;
             const uint32_t index = pending_.front();
             VkFence fence = images_[index].fence;
             lock.unlock();
             VkResult res;
             do {
                 res = vkWaitForFences(device, 1, &fence, VK_TRUE, 100ull * 1000 * 1000);
-            } while (res == VK_TIMEOUT && !stopWaiter_);
+            } while (res == VK_TIMEOUT && !stopWaiter_.load(std::memory_order_acquire));
             lock.lock();
-            pending_.pop_front();
             Image &img = images_[index];
+            if (res == VK_TIMEOUT) {
+                // Stopping while the fence is still in flight: leave img.state == Pending so
+                // Destroy() waits for the GPU fence before destroying VkFence / VkImage.
+                cond_.notify_all();
+                return;
+            }
+            pending_.pop_front();
             if (res != VK_SUCCESS) {
                 img.state = State::Free;
                 cond_.notify_all();
                 continue;
+            }
+            if (stopWaiter_.load(std::memory_order_acquire)) {
+                img.state = State::Free;
+                cond_.notify_all();
+                return;
             }
             for (Image &other : images_) {
                 if (other.state == State::Shown) other.state = State::Free;

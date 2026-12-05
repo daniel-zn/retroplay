@@ -175,6 +175,7 @@ static void video_refresh(const void *data, unsigned width, unsigned height, siz
         gHost->frameW = w;
         gHost->frameH = h;
         retroplay::convertFrame(gHost->rgba, data, w, h, pitch, gHost->pixelFormat);
+        gHost->hwFramePending = false;
         gHost->newFrame = true;
         return;
     }
@@ -217,6 +218,8 @@ static void ensureDirs(N64HostHandle *h) {
     h->saveDir = save.fileSystemRepresentation;
 }
 
+static void destroyGL(N64HostHandle *h);
+
 static bool createGL(N64HostHandle *h) {
     h->context = [[EAGLContext alloc] initWithAPI:kEAGLRenderingAPIOpenGLES3];
     if (!h->context) {
@@ -228,6 +231,7 @@ static bool createGL(N64HostHandle *h) {
     }
     if (![EAGLContext setCurrentContext:h->context]) {
         fprintf(stderr, "N64Host: setCurrentContext failed\n");
+        destroyGL(h);
         return false;
     }
 
@@ -252,6 +256,7 @@ static bool createGL(N64HostHandle *h) {
     GLenum status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
     if (status != GL_FRAMEBUFFER_COMPLETE) {
         fprintf(stderr, "N64Host: FBO incomplete 0x%x\n", status);
+        destroyGL(h);
         return false;
     }
     glViewport(0, 0, h->fbW, h->fbH);
@@ -322,7 +327,7 @@ static bool environ_cb(unsigned cmd, void *data) {
         return false;
     }
     case RETRO_ENVIRONMENT_GET_CAN_DUPE: {
-        *(bool *)data = true;
+        if (data) *(bool *)data = true;
         return true;
     }
     case RETRO_ENVIRONMENT_SET_HW_RENDER: {
@@ -344,10 +349,12 @@ static bool environ_cb(unsigned cmd, void *data) {
         return true;
     }
     case RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY: {
+        if (!data) return false;
         *(const char **)data = gHost->systemDir.c_str();
         return true;
     }
     case RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY: {
+        if (!data) return false;
         *(const char **)data = gHost->saveDir.c_str();
         return true;
     }
@@ -383,6 +390,7 @@ static bool environ_cb(unsigned cmd, void *data) {
         return true;
     }
     case RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE:
+        if (data) *(bool *)data = false;
         return true;
     case RETRO_ENVIRONMENT_GET_VARIABLE: {
         auto *var = (struct retro_variable *)data;
@@ -414,8 +422,12 @@ static bool environ_cb(unsigned cmd, void *data) {
         }
         return true;
     }
-    case RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO:
+    case RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO: {
+        auto *av = (const struct retro_system_av_info *)data;
+        if (av && av->timing.fps > 1) gHost->fps = av->timing.fps;
+        if (av && av->timing.sample_rate > 1) gHost->sampleRate = av->timing.sample_rate;
         return true;
+    }
     case RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS:
     case RETRO_ENVIRONMENT_SET_CONTROLLER_INFO:
     case RETRO_ENVIRONMENT_SET_SUBSYSTEM_INFO:
@@ -492,6 +504,10 @@ bool N64Host_LoadROM(N64HostHandle* h, const char* path, const char* sramPath) {
 
     gHost = h;
     h->hwValid = false;
+    h->hwFramePending = false;
+    h->newFrame = false;
+    h->optionDefaults.clear();
+    h->audio.clear();
     if (!createGL(h)) {
 #if TARGET_OS_SIMULATOR
         fprintf(stderr, "N64Host: createGL failed — continuing for software RDP\n");
@@ -620,7 +636,7 @@ bool N64Host_LoadState(N64HostHandle* h, const char* path) {
     // core) or a header that is not "M64+SAVE" with major version 1. The core's
     // remaining check (ROM MD5) is not repeated here.
     const size_t expected = retro_serialize_size();
-    if (expected == 0 || buf.size() != expected) {
+    if (expected < 10 || buf.size() != expected) {
         fprintf(stderr, "N64Host: state size %zu != %zu, refusing load\n", buf.size(), expected);
         return false;
     }

@@ -6,6 +6,7 @@
 #include "libretro.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <map>
@@ -45,9 +46,13 @@ inline int16_t inputState(uint32_t joypad, int16_t stickX, int16_t stickY,
     return 0;
 }
 
-/// RetroPlay's stick (±1, Y up) as libretro analog (±0x7fff, Y down).
-inline int16_t analogX(float x) { return (int16_t)(std::clamp(x, -1.0f, 1.0f) * 32767.0f); }
-inline int16_t analogY(float y) { return (int16_t)(-std::clamp(y, -1.0f, 1.0f) * 32767.0f); }
+/// RetroPlay's stick (±1, Y up) as libretro analog (±0x7fff, Y down). Non-finite input becomes 0.
+inline int16_t analogX(float x) {
+    return std::isfinite(x) ? (int16_t)(std::clamp(x, -1.0f, 1.0f) * 32767.0f) : 0;
+}
+inline int16_t analogY(float y) {
+    return std::isfinite(y) ? (int16_t)(-std::clamp(y, -1.0f, 1.0f) * 32767.0f) : 0;
+}
 
 /// One core frame as RGBA8. 5- and 6-bit channels are widened by repeating their top bits.
 inline void convertFrame(std::vector<uint8_t> &rgba, const void *data, int w, int h, size_t pitch,
@@ -59,12 +64,14 @@ inline void convertFrame(std::vector<uint8_t> &rgba, const void *data, int w, in
         const uint8_t *row = src + (size_t)y * pitch;
         for (int x = 0; x < w; x++, dst += 4) {
             if (format == RETRO_PIXEL_FORMAT_XRGB8888) {
-                const uint32_t px = ((const uint32_t *)row)[x];
+                uint32_t px = 0;
+                memcpy(&px, row + (size_t)x * 4, sizeof(px));
                 dst[0] = (px >> 16) & 0xff;
                 dst[1] = (px >> 8) & 0xff;
                 dst[2] = px & 0xff;
             } else {
-                const uint16_t px = ((const uint16_t *)row)[x];
+                uint16_t px = 0;
+                memcpy(&px, row + (size_t)x * 2, sizeof(px));
                 const bool rgb565 = format == RETRO_PIXEL_FORMAT_RGB565;
                 const uint8_t r = (px >> (rgb565 ? 11 : 10)) & 0x1f, b = px & 0x1f;
                 const uint8_t g = rgb565 ? (px >> 5) & 0x3f : (px >> 5) & 0x1f;

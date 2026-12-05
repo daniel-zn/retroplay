@@ -29,6 +29,9 @@ public final class N64NativeDriver: NativeEmulatorDriver {
         }
         handle = h
         let sram = saves.batterySaveURL(system: .n64, romURL: url)
+        try? FileManager.default.createDirectory(
+            at: sram.deletingLastPathComponent(), withIntermediateDirectories: true
+        )
         let ok = url.withUnsafeFileSystemRepresentation { path -> Bool in
             guard let path else { return false }
             return sram.withUnsafeFileSystemRepresentation { sramPath in
