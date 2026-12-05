@@ -7,6 +7,7 @@ import Observation
 /// (PlayView); tests pass fakes and drive the session through any order of events.
 public struct PlaySessionEnvironment {
     public var paths: SavePaths
+    public var libraryGames: @MainActor () -> [LibraryGame]
     public var makeCore: @MainActor () -> any EmulatorCore
     /// Checks the game file before it loads (a PSP disc must be the game the row names).
     public var validateROM: @MainActor () throws -> Void
@@ -34,6 +35,7 @@ public struct PlaySessionEnvironment {
 
     public init(
         paths: SavePaths,
+        libraryGames: @escaping @MainActor () -> [LibraryGame] = { [] },
         makeCore: @escaping @MainActor () -> any EmulatorCore,
         validateROM: @escaping @MainActor () throws -> Void,
         isAppActive: @escaping @MainActor () -> Bool,
@@ -50,6 +52,7 @@ public struct PlaySessionEnvironment {
         openPick: @escaping @MainActor (URL) -> SecurityScopedAccess = { SecurityScopedAccess([$0]) }
     ) {
         self.paths = paths
+        self.libraryGames = libraryGames
         self.makeCore = makeCore
         self.validateROM = validateROM
         self.isAppActive = isAppActive
@@ -167,7 +170,7 @@ public final class PlaySession {
 
     public func refreshSaveEntries() {
         saveEntries = SaveStateStore.resolvedEntries(system: system, gameID: game.id, paths: paths)
-        inGameSaveDate = InGameSave.lastSaved(for: game, paths: paths)
+        inGameSaveDate = InGameSave.lastSaved(for: game, in: environment.libraryGames(), paths: paths)
     }
 
     private func resumeIfActive() {
@@ -181,7 +184,7 @@ public final class PlaySession {
         if open {
             environment.releaseInput()
             core?.pause()
-            inGameSaveDate = InGameSave.lastSaved(for: game, paths: paths)
+            inGameSaveDate = InGameSave.lastSaved(for: game, in: environment.libraryGames(), paths: paths)
         } else {
             resumeIfActive()
         }
@@ -275,12 +278,14 @@ public final class PlaySession {
     private func reboot(autoResume: Bool) async {
         sessionToken = sessionToken.bumped()
         environment.attachVideo(nil)
-        core?.stop()
+        let oldCore = core
         core = nil
+        await oldCore?.stopAndWait()
         autoResumePending = false
         environment.releaseInput()
         fastForward = false
         refreshSaveEntries()
+        guard !didLeave else { return }
         await boot(autoResume: autoResume)
     }
 
@@ -294,6 +299,7 @@ public final class PlaySession {
             saveImportMessage = error.localizedDescription
         case .success(let urls):
             guard let picked = urls.first, !importingSave, !didLeave, !leaving else { return }
+            core?.pause()
             // Logged (access, alias, readable); an alias is read where it points. The access
             // stays until the import has finished or failed.
             let access = environment.openPick(picked)
@@ -434,7 +440,10 @@ public final class PlaySession {
         guard !didLeave else { return }
         didLeave = true
         leaving = true
+        core?.pause()
         loadCoordinator.cancel()
+        let endBackgroundTime = environment.beginBackgroundTask("RetroPlay.QuitSave")
+        defer { endBackgroundTime() }
         let idle = await BatterySaveReload.waitForSaveIdle(isSaveBusy: { self.busy }, sleep: sleepNanoseconds)
         if autoSave, LeavePlayPolicy.shouldAutoSaveAfterWaiting(saveStillBusy: !idle),
            // Before the N64 resume lands the core shows the intro; saving would replace slot 0.
@@ -442,11 +451,7 @@ public final class PlaySession {
            let core, core.supportsSaveState {
             // Claimed before the await below, so no other writer starts meanwhile (invariant T4).
             busy = true
-            let endBackgroundTime = environment.beginBackgroundTask("RetroPlay.QuitSave")
-            defer {
-                busy = false
-                endBackgroundTime()
-            }
+            defer { busy = false }
             // Pause before checking runtime error so no frame runs between the check and the save.
             core.pause()
             // A core stopped on a runtime error would save (and later resume) the broken state.
@@ -459,17 +464,18 @@ public final class PlaySession {
             }
         }
         sessionToken = sessionToken.bumped()
-        shutdown()
+        await shutdown()
         onDismiss()
     }
 
-    private func shutdown() {
+    private func shutdown() async {
         cancelPendingImport()
         environment.routeInput(nil)
         environment.releaseInput()
         environment.attachVideo(nil)
-        core?.stop()
+        let running = core
         core = nil
+        await running?.stopAndWait()
     }
 
     public func scenePhaseChanged(_ newPhase: PlayScenePhase) {
@@ -589,7 +595,7 @@ public final class PlaySession {
         }
         #endif
         if autoResume, !resumeBeforeStart {
-            await environment.waitForFirstFrame(instance) { self.didLeave }
+            await environment.waitForFirstFrame(instance) { !token.isCurrent(live: self.sessionToken) || self.didLeave }
             guard token.isCurrent(live: sessionToken), !didLeave else { return }
             resumeStatus = await AutoResumeLoader.apply(
                 core: instance,
@@ -631,13 +637,19 @@ public final class PlaySession {
     /// crashing. Say so instead of leaving a silently frozen screen.
     private func watchForRuntimeError(_ instance: any EmulatorCore) {
         Task { @MainActor in
+            var alerted = false
             while core === instance, !didLeave {
                 await environment.sleep(.milliseconds(500))
                 guard core === instance else { return }
-                if await instance.hadRuntimeError() {
-                    alertMessage = "PPSSPP hit an unrecoverable error. Load a save state, or quit and reopen the game."
-                    NSLog("RP_PPSSPP runtime error game=%@", game.id.uuidString)
-                    return
+                let errored = await instance.hadRuntimeError()
+                if errored {
+                    if !alerted {
+                        alerted = true
+                        alertMessage = "PPSSPP hit an unrecoverable error. Load a save state, or quit and reopen the game."
+                        NSLog("RP_PPSSPP runtime error game=%@", game.id.uuidString)
+                    }
+                } else {
+                    alerted = false
                 }
             }
         }

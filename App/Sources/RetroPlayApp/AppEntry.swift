@@ -61,6 +61,7 @@ public struct RetroPlayRootView: View {
     /// Newest save state per game (Play auto-saves on exit), refreshed after each session.
     @State private var lastPlayed: [UUID: Date] = [:]
     @State private var sortCache = LibrarySortCache()
+    @State private var activityTask: Task<Void, Never>?
 
     public init() {
         #if DEBUG
@@ -143,8 +144,10 @@ public struct RetroPlayRootView: View {
 
     private func refreshActivity() {
         let games = store.games
-        Task {
+        activityTask?.cancel()
+        activityTask = Task {
             let result = await LibraryActivity.lastPlayed(for: games)
+            guard !Task.isCancelled else { return }
             lastPlayed = result
         }
     }
@@ -332,6 +335,8 @@ public struct RetroPlayRootView: View {
         }
         // Swiped away or imported: either way the picked files are done with.
         .sheet(item: $saveImport, onDismiss: {
+            // While committing, the commit task owns the security scope and session lock.
+            guard saveImports.phase != .committing else { return }
             saveImportAccess?.stop()
             saveImportAccess = nil
             if let id = saveImportID { saveImports.cancel(id) }
@@ -340,6 +345,7 @@ public struct RetroPlayRootView: View {
             SaveImportSheet(batch: session.batch, committing: saveImports.phase == .committing) { replace in
                 commitSaveImport(session, replaceExisting: replace)
             }
+            .interactiveDismissDisabled(saveImports.phase == .committing)
             .presentationDragIndicator(.visible)
         }
         .sheet(isPresented: $showSettings, onDismiss: {
@@ -499,7 +505,7 @@ public struct RetroPlayRootView: View {
                 }
             }
             .navigationDestination(item: $playGame) { game in
-                PlayView(game: game, romURL: store.absoluteURL(for: game))
+                PlayView(game: game, romURL: store.absoluteURL(for: game), libraryGames: store.games)
             }
         }
         .retroPlayScrollEdge()
@@ -818,7 +824,10 @@ public struct RetroPlayRootView: View {
             let outcome = await Task.detached(priority: .userInitiated) {
                 LibrarySaveImporter().commit(batch, replaceExisting: replaceExisting)
             }.value
+            saveImportAccess?.stop()
+            saveImportAccess = nil
             saveImports.end(session.id)
+            if saveImportID == session.id { saveImportID = nil }
             saveImport = nil
             presentImportResult(Self.saveImportResult(outcome))
         }

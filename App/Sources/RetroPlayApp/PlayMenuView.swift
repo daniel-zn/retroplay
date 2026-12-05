@@ -249,6 +249,7 @@ extension View {
 extension PlayMenuView {
     /// Up / down move the cursor, A does what a tap would, B resumes the game.
     private func handle(_ command: ControllerNavCommand) {
+        guard !leaving else { return }
         let items = menuItems
         guard let current = focus, let index = items.firstIndex(of: current) else {
             if command == .back { onResume() } else { focus = items.first }
@@ -275,7 +276,7 @@ extension PlayMenuView {
                     onLoadCommand(.loadEntry(saveEntries[index]))
                 }
             case .reset: if !busy { confirmRestart = true }
-            case .importSave: onImportSave()
+            case .importSave: if !busy { onImportSave() }
             case .options: showOptions.toggle()
             case .haptics: haptics.toggle()
             case .smooth: smoothScreen.toggle()

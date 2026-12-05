@@ -141,7 +141,12 @@ public enum KeptSaves {
 /// The game's own in-game save (battery file or PSP SAVEDATA), for the pause menu.
 public enum InGameSave {
     /// When the save the game boots with was last written; nil if it has none.
-    public static func lastSaved(for game: LibraryGame, paths: SavePaths, fileManager: FileManager = .default) -> Date? {
+    public static func lastSaved(
+        for game: LibraryGame,
+        in library: [LibraryGame] = [],
+        paths: SavePaths,
+        fileManager: FileManager = .default
+    ) -> Date? {
         let format = SaveFormat.of(game.systemID)
         switch format.layout {
         case .batteryFile:
@@ -149,11 +154,13 @@ public enum InGameSave {
             guard fileManager.fileExists(atPath: url.path) else { return nil }
             return (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
         case .pspSavedataFolders:
-            guard let id = game.pspProductID,
-                  let inventory = try? PSPSavedataInventory.scan(games: [game], paths: paths, fileManager: fileManager)
+            guard let id = game.pspProductID else { return nil }
+            let allGames = library.contains(where: { $0.id == game.id }) ? library : library + [game]
+            let ids = allGames.compactMap { $0.systemID == .psp ? $0.pspProductID : nil }
+            guard let inventory = try? PSPSavedataInventory.scan(games: allGames, paths: paths, fileManager: fileManager)
             else { return nil }
             let dates = inventory.slots
-                .filter { SaveGameImporter.pspSaveFolder($0.folderName, belongsTo: id) }
+                .filter { SaveGameImporter.pspSaveFolderOwner($0.folderName, among: ids) == id }
                 .flatMap { slot -> [Date] in
                     let files = (try? fileManager.contentsOfDirectory(
                         at: slot.directoryURL,

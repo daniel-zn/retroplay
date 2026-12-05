@@ -43,6 +43,8 @@ public final class LibraryStore: ObservableObject {
     @Published public private(set) var libraryLoadFailureMessage: String?
     /// Files currently being copied in by `importInBackground`.
     @Published public private(set) var importsInProgress = 0
+    /// Background import calls currently active (covers cue/picture reads as well as copies, invariant L3).
+    @Published public private(set) var importActivityCount = 0
     /// What those copies are doing, one by one.
     public let imports = GameImports()
     /// Rows whose ROM is no longer in Documents/Games (removed via Files). Saves are kept.
@@ -343,6 +345,8 @@ public final class LibraryStore: ObservableObject {
     public func importInBackground(from urls: [URL]) async throws -> LibraryImportSummary {
         let span = Perf.Span("Import")
         defer { span.end() }
+        importActivityCount += 1
+        defer { importActivityCount -= 1 }
         let pictures = urls.filter(CustomCovers.isImage)
         var summary = try await importGamesInBackground(from: urls.filter { !CustomCovers.isImage($0) })
         let images = await Task.detached(priority: .userInitiated) { Self.readPictures(pictures) }.value
@@ -573,7 +577,13 @@ public final class LibraryStore: ObservableObject {
     /// Base names (case-folded, no extension) already used by a row, a reservation, or a file in
     /// Games/. Saves and states are keyed by base name, so two games must never share one.
     private func takenBaseNames() -> Set<String> {
-        var taken = Set(games.map { GameArtifactCleanup.baseName(of: $0.relativePath) })
+        var taken = Set<String>()
+        for game in games {
+            taken.insert(GameArtifactCleanup.baseName(of: game.relativePath))
+            if let topFolder = game.relativePath.split(separator: "/").first, game.relativePath.contains("/") {
+                taken.insert(GameArtifactCleanup.baseName(of: String(topFolder)))
+            }
+        }
         for name in reservedFileNames {
             taken.insert(GameArtifactCleanup.baseName(of: name))
         }
@@ -911,6 +921,10 @@ public final class LibraryStore: ObservableObject {
             span.end()
         }
 
+        if importActivityCount == 0, importsInProgress == 0, reservedFileNames.isEmpty {
+            removePartialCopies()
+        }
+
         // The disk reads and the matching of names run off the main thread; only new files
         // (usually none) come back to it.
         let paths = savePaths
@@ -937,8 +951,10 @@ public final class LibraryStore: ObservableObject {
             }
         }
         applyFolderCovers(scan.images)
-        if scan.missing != missingGameIDs {
-            missingGameIDs = scan.missing
+        let liveIDs = Set(games.map(\.id))
+        let updatedMissing = scan.missing.intersection(liveIDs)
+        if updatedMissing != missingGameIDs {
+            missingGameIDs = updatedMissing
         }
     }
 
@@ -1007,7 +1023,13 @@ public final class LibraryStore: ObservableObject {
         guard !scan.untracked.isEmpty else { return [] }
         // Rows added while the scan ran (an import) count too.
         let known = Set(games.map { $0.relativePath.lowercased() })
-        var taken = Set(games.map { GameArtifactCleanup.baseName(of: $0.relativePath) })
+        var taken = Set<String>()
+        for game in games {
+            taken.insert(GameArtifactCleanup.baseName(of: game.relativePath))
+            if let topFolder = game.relativePath.split(separator: "/").first, game.relativePath.contains("/") {
+                taken.insert(GameArtifactCleanup.baseName(of: String(topFolder)))
+            }
+        }
         for name in reservedFileNames {
             taken.insert(GameArtifactCleanup.baseName(of: name))
         }

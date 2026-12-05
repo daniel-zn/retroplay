@@ -239,10 +239,21 @@ public struct SavePaths: Sendable {
             fileManager: fileManager
         )
         let legacyCache = documentsURL.appendingPathComponent("Cache", isDirectory: true)
-        try mergeDirectory(legacyCache, into: cacheDirectory, fileManager: fileManager)
-        // Anything left collided with an existing cache entry; caches are disposable.
         if fileManager.fileExists(atPath: legacyCache.path) {
-            try? fileManager.removeItem(at: legacyCache)
+            // Only move and clean RetroPlay's own cache subfolders so user-created
+            // files in Documents/Cache are never deleted (invariant F5).
+            for known in ["boxart", "psp"] {
+                let source = legacyCache.appendingPathComponent(known, isDirectory: true)
+                let dest = cacheDirectory.appendingPathComponent(known, isDirectory: true)
+                try mergeDirectory(source, into: dest, fileManager: fileManager)
+                if fileManager.fileExists(atPath: source.path) {
+                    try? fileManager.removeItem(at: source)
+                }
+            }
+            if let leftover = try? fileManager.contentsOfDirectory(at: legacyCache, includingPropertiesForKeys: nil),
+               leftover.isEmpty {
+                try? fileManager.removeItem(at: legacyCache)
+            }
         }
     }
 

@@ -24,6 +24,7 @@ enum PlaySettingsKey {
 public struct PlayView: View {
     let game: LibraryGame
     let romURL: URL
+    let libraryGames: [LibraryGame]
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
@@ -57,12 +58,13 @@ public struct PlayView: View {
     @State private var slowStartHint = false
     @State private var showSaveImporter = false
     @ObservedObject private var casting = CastingCoordinator.shared
-    public init(game: LibraryGame, romURL: URL) {
+    public init(game: LibraryGame, romURL: URL, libraryGames: [LibraryGame] = []) {
         self.game = game
         self.romURL = romURL
+        self.libraryGames = libraryGames
         let input = PadInputModel(system: game.systemID)
         _input = State(initialValue: input)
-        _session = State(initialValue: Self.makeSession(game: game, romURL: romURL, input: input))
+        _session = State(initialValue: Self.makeSession(game: game, romURL: romURL, libraryGames: libraryGames, input: input))
         // PSP's 16:9 screen would shrink too far between the columns, so it fills by default.
         _landscapeFill = AppStorage(
             // PSP, GBA and DS: the picture at full size, the controls over it.
@@ -74,11 +76,17 @@ public struct PlayView: View {
     private var system: SystemID { game.systemID }
 
     /// The session over the real core, input, screen, background time and file work.
-    private static func makeSession(game: LibraryGame, romURL: URL, input: PadInputModel) -> PlaySession {
+    private static func makeSession(
+        game: LibraryGame,
+        romURL: URL,
+        libraryGames: [LibraryGame],
+        input: PadInputModel
+    ) -> PlaySession {
         let casting = CastingCoordinator.shared
         let importer = SaveGameImporter()
         return PlaySession(game: game, romURL: romURL, environment: PlaySessionEnvironment(
             paths: SavePaths(),
+            libraryGames: { libraryGames },
             makeCore: { CoreFactory.makeCore(for: game.systemID) },
             validateROM: { try PSPROMOwnership.validate(romURL: romURL, game: game) },
             isAppActive: { UIApplication.shared.applicationState == .active },
