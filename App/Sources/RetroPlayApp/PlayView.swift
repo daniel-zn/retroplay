@@ -48,65 +48,21 @@ public struct PlayView: View {
     @State private var displayCorner: CGFloat = 0
     @Environment(ControllerNavigator.self) private var navigator
 
-    @State private var core: (any EmulatorCore)?
+    @State private var session: PlaySession
     @State private var input: PadInputModel
     @State private var controllers = GameControllerInput()
     /// Keeps controller presses made in the pause menu out of the game.
     @State private var menuGate = MenuInputGateBox()
-    @State private var phase: Phase = .loading
-    @State private var menuOpen = false
-    @State private var fastForward = false
-    @State private var busy = false
-    /// A battery save is being imported (game stopped, file being written): Import, Reset
-    /// and Quit wait, so no core boots with the old save and flushes it over the new one.
-    @State private var importingSave = false
-    @State private var toast: Toast?
     @State private var sawFirstFrame = false
     @State private var slowStartHint = false
-    @State private var saveEntries: [SaveStateStore.Entry] = []
-    /// When the game's own in-game save was last written; nil if it has none.
-    @State private var inGameSaveDate: Date?
-    @State private var loadCoordinator = PlayLoadActionCoordinator()
-    /// Bumped on quit / restart so in-flight boot or load work abandons.
-    @State private var sessionToken = PlaySessionToken(rawValue: 0)
-    @State private var didLeave = false
-    /// Quit is running its exit save: the menu is locked and shows "Saving…".
-    @State private var leaving = false
-    /// N64 resumes only after its first frame. Until that load returns, the running
-    /// core is still showing the intro, so no auto-save may overwrite slot 0 with it.
-    @State private var autoResumePending = false
-    @State private var alertMessage: String?
     @State private var showSaveImporter = false
-    @State private var pendingImport: PendingSaveImport?
-    /// Why a save import failed, or what to know about one that worked.
-    @State private var saveImportMessage: String?
     @ObservedObject private var casting = CastingCoordinator.shared
-    private let saveImporter = SaveGameImporter()
-
-    private enum Phase: Equatable {
-        case loading
-        case running
-        case failed(String)
-    }
-
-    private struct Toast: Equatable {
-        let id = UUID()
-        let text: String
-    }
-
-    /// A battery save waiting for "Replace?" confirmation (security scope still open).
-    private struct PendingSaveImport {
-        /// What's read (the pick, or what an alias points at).
-        let url: URL
-        /// The pick's access (and any unpacked copy of it), held until the import ends.
-        let access: SecurityScopedAccess
-        let plan: SaveGameImportPlan
-    }
-
     public init(game: LibraryGame, romURL: URL) {
         self.game = game
         self.romURL = romURL
-        _input = State(initialValue: PadInputModel(system: game.systemID))
+        let input = PadInputModel(system: game.systemID)
+        _input = State(initialValue: input)
+        _session = State(initialValue: Self.makeSession(game: game, romURL: romURL, input: input))
         // PSP's 16:9 screen would shrink too far between the columns, so it fills by default.
         _landscapeFill = AppStorage(
             // PSP, GBA and DS: the picture at full size, the controls over it.
@@ -117,18 +73,56 @@ public struct PlayView: View {
 
     private var system: SystemID { game.systemID }
 
+    /// The session over the real core, input, screen, background time and file work.
+    private static func makeSession(game: LibraryGame, romURL: URL, input: PadInputModel) -> PlaySession {
+        let casting = CastingCoordinator.shared
+        let importer = SaveGameImporter()
+        return PlaySession(game: game, romURL: romURL, environment: PlaySessionEnvironment(
+            paths: SavePaths(),
+            makeCore: { CoreFactory.makeCore(for: game.systemID) },
+            validateROM: { try PSPROMOwnership.validate(romURL: romURL, game: game) },
+            isAppActive: { UIApplication.shared.applicationState == .active },
+            inputState: { input.state },
+            routeInput: { core in
+                input.onChange = core.map { instance in { [weak instance] state in instance?.setInput(state) } }
+            },
+            releaseInput: { input.releaseAll() },
+            attachVideo: { casting.attach(video: $0) },
+            audio: {
+                let defaults = UserDefaults.standard
+                return (defaults.object(forKey: PlaySettingsKey.sound) as? Bool ?? true,
+                        defaults.bool(forKey: PlaySettingsKey.respectSilentSwitch))
+            },
+            beginBackgroundTask: { name in
+                let task = BackgroundTask(name: name)
+                return { task.end() }
+            },
+            waitForFirstFrame: { instance, stop in
+                // Looked at about once a frame (a frame count read under a lock), not every
+                // 50 ms, which held each resume up by 25 ms on average.
+                let started = ContinuousClock.now
+                while instance.video.frameCount == 0, ContinuousClock.now - started < .seconds(15), !stop() {
+                    try? await Task.sleep(for: .milliseconds(8))
+                }
+            },
+            planSaveImport: { url, game in
+                try await Task.detached(priority: .userInitiated) {
+                    try importer.planImport(from: url, for: game)
+                }.value
+            },
+            installSave: { plan, source, overwrite, gameID in
+                try await Task.detached(priority: .userInitiated) {
+                    try LibrarySaveImporter.install(plan, from: source, overwrite: overwrite, gameIDs: [gameID])
+                }.value
+            }
+        ))
+    }
+
     private var showTouchControls: Bool {
         ControllerHandover.showsTouchControls(
             hasController: controllers.hasController,
             touchWithController: touchWithController
         )
-    }
-
-    /// Live foreground check for the async boot path. `scenePhase` read there comes from
-    /// the view value captured when the task started, so after a long load it can be stale
-    /// (e.g. still `.inactive` from app launch) and leave a running game paused for good.
-    private var isAppActive: Bool {
-        UIApplication.shared.applicationState == .active
     }
 
     public var body: some View {
@@ -145,7 +139,7 @@ public struct PlayView: View {
             }
             // Behind the open menu the game and its controls aren't there for VoiceOver (and
             // accessibility hit-testing): a touch on a menu row must not land on the game screen.
-            .accessibilityHidden(menuOpen)
+            .accessibilityHidden(session.menuOpen)
             // A controller coming or going fades the touch controls in or out (and moves the
             // picture to its new place) rather than switching at once; the game keeps running.
             .animation(.easeInOut(duration: ControllerHandover.fade), value: showTouchControls)
@@ -158,7 +152,7 @@ public struct PlayView: View {
             .coordinateSpace(.named(PadSurface.space))
             .overlayPreferenceValue(PadRegionKey.self) { regions in
                 // Not over the loading / failed card, where the pad is not live yet.
-                if !menuOpen && phase == .running {
+                if !session.menuOpen && session.phase == .running {
                     PadTouchSurface(
                         regions: regions,
                         hapticsEnabled: haptics,
@@ -171,13 +165,13 @@ public struct PlayView: View {
                 }
             }
             .overlay {
-                if menuOpen {
+                if session.menuOpen {
                     menuOverlay
                 }
             }
             // Above the menu: most toasts ("State saved", load results) come from it.
             .overlay {
-                if let toast {
+                if let toast = session.toast {
                     toastView(toast.text)
                         .frame(maxHeight: .infinity, alignment: .top)
                         .padding(.top, 12)
@@ -206,17 +200,17 @@ public struct PlayView: View {
         .navigationBarBackButtonHidden(true)
         .task {
             casting.beginGame(title: game.displayName, aspect: CGFloat(system.screenAspect))
+            session.onDismiss = { dismiss() }
             startControllers()
-            refreshSaveEntries()
-            await boot()
+            session.refreshSaveEntries()
+            await session.boot()
         }
         .onAppear { navigator.playing = true }
         .onDisappear {
             navigator.playing = false
             navigator.pauseMenuOpen = false
-            loadCoordinator.cancel()
             casting.endGame()
-            Task { await leave(autoSave: true) }
+            Task { await session.leave(autoSave: true) }
         }
         .fileImporter(
             isPresented: $showSaveImporter,
@@ -226,46 +220,54 @@ public struct PlayView: View {
                 : SaveImportContentTypes.allowedContentTypes,
             allowsMultipleSelection: false
         ) { result in
-            handleSaveImportSelection(result)
+            session.handleSaveImportSelection(result)
         }
         // Only the buttons dismiss these; each action owns its cleanup, so the
         // setters stay no-ops (a cancel here would end file access before Replace).
-        .alert("Replace Save?", isPresented: Binding(get: { pendingImport != nil }, set: { _ in }),
-               presenting: pendingImport) { pending in
-            Button("Cancel", role: .cancel) { cancelPendingImport() }
+        .alert("Replace Save?", isPresented: Binding(get: { session.pendingImport != nil }, set: { _ in }),
+               presenting: session.pendingImport) { pending in
+            Button("Cancel", role: .cancel) { session.cancelPendingImport() }
             Button("Replace", role: .destructive) {
-                pendingImport = nil
-                commitSaveImport(pending, overwrite: true)
+                session.pendingImport = nil
+                session.commitSaveImport(pending, overwrite: true)
             }
         } message: {
             Text("Replace the existing save \($0.plan.destinationURL.lastPathComponent) with \($0.plan.sourceDescription)?")
         }
-        .alert("Import Save", isPresented: Binding(get: { saveImportMessage != nil }, set: { _ in }),
-               presenting: saveImportMessage) { _ in
-            Button("OK", role: .cancel) { saveImportMessage = nil }
+        .alert("Import Save", isPresented: Binding(get: { session.saveImportMessage != nil }, set: { _ in }),
+               presenting: session.saveImportMessage) { _ in
+            Button("OK", role: .cancel) { session.saveImportMessage = nil }
         } message: { Text($0) }
-        .alert("Play", isPresented: Binding(get: { alertMessage != nil }, set: { _ in }),
-               presenting: alertMessage) { _ in
-            Button("OK", role: .cancel) { alertMessage = nil }
+        .alert("Play", isPresented: Binding(get: { session.alertMessage != nil }, set: { _ in }),
+               presenting: session.alertMessage) { _ in
+            Button("OK", role: .cancel) { session.alertMessage = nil }
         } message: { Text($0) }
         .onChange(of: scenePhase) { _, newPhase in
-            handleScenePhase(newPhase)
-        }
-        .onChange(of: menuOpen) { _, open in
-            navigator.pauseMenuOpen = open
-            input.applyPhysical(menuGate.setMenuOpen(open))
-            if open {
-                input.releaseAll()
-                core?.pause()
-                inGameSaveDate = InGameSave.lastSaved(for: game, paths: SavePaths())
-            } else if scenePhase == .active {
-                core?.resume()
+            switch newPhase {
+            case .active: session.scenePhaseChanged(.active)
+            case .inactive: session.scenePhaseChanged(.inactive)
+            case .background: session.scenePhaseChanged(.background)
+            @unknown default: break
             }
         }
-        .onChange(of: soundOn) { _, _ in applyAudioSettings() }
-        .onChange(of: respectSilentSwitch) { _, _ in applyAudioSettings() }
-        .animation(.easeOut(duration: 0.2), value: menuOpen)
-        .animation(.easeOut(duration: 0.2), value: toast)
+        // The session pauses and resumes the game; the menu's own input gate lives here.
+        .onChange(of: session.menuOpen) { _, open in
+            navigator.pauseMenuOpen = open
+            input.applyPhysical(menuGate.setMenuOpen(open))
+        }
+        // The toast shows for a moment and is read out.
+        .task(id: session.toast?.id) {
+            guard let shown = session.toast else { return }
+            AccessibilityNotification.Announcement(shown.text).post()
+            try? await Task.sleep(for: .seconds(1.6))
+            session.clearToast(shown)
+        }
+        // A new core: watch for its first frame (the slow-start hint, smoke runs).
+        .task(id: session.core.map { ObjectIdentifier($0) }) { await watchFirstFrame() }
+        .onChange(of: soundOn) { _, _ in session.applyAudioSettings() }
+        .onChange(of: respectSilentSwitch) { _, _ in session.applyAudioSettings() }
+        .animation(.easeOut(duration: 0.2), value: session.menuOpen)
+        .animation(.easeOut(duration: 0.2), value: session.toast)
     }
 
     // MARK: - Layouts
@@ -443,8 +445,8 @@ public struct PlayView: View {
 
         return ZStack {
             // Full-height picture: a live but black-looking layer in the bars (see AmbientScreenView).
-            if !fit, let core, !casting.isExternalDisplayConnected {
-                AmbientScreenView(store: core.video, paused: menuOpen)
+            if !fit, let core = session.core, !casting.isExternalDisplayConnected {
+                AmbientScreenView(store: core.video, paused: session.menuOpen)
                     .ignoresSafeArea()
             }
             // An overlay, so a picture wider than the safe area (DS side by side, edge to edge)
@@ -554,7 +556,7 @@ public struct PlayView: View {
 
     private var screen: some View {
         ZStack {
-            if phase == .loading {
+            if session.phase == .loading {
                 // Starting up: a large spinner in the middle of the game's own screen.
                 Color.black
                 ProgressView()
@@ -562,14 +564,14 @@ public struct PlayView: View {
                     .scaleEffect(1.5)
                     .tint(.white)
                     .accessibilityLabel("Starting \(game.displayName)")
-            } else if let core {
+            } else if let core = session.core {
                 if PhonePlaybackPresentation.resolve(
                     hasActiveGame: true,
                     hasExternalDisplay: casting.isExternalDisplayConnected
                 ) == .castingRemote {
                     castingRemoteNote
                 } else {
-                    GameScreenView(store: core.video, smoothing: smoothScreen, sideBySide: dsSideBySide, paused: menuOpen)
+                    GameScreenView(store: core.video, smoothing: smoothScreen, sideBySide: dsSideBySide, paused: session.menuOpen)
                 }
             } else {
                 Color.black
@@ -602,13 +604,13 @@ public struct PlayView: View {
         let width = min(buttonWidth, (maxWidth - 2 * spacing) / 3)
         return HStack(spacing: spacing) {
             // On: inverted (white fill, dark glyph).
-            chromeButton("forward.fill", tint: fastForward ? .black : .white, width: width,
-                         fill: fastForward ? .white : nil) {
-                setFastForward(!fastForward)
+            chromeButton("forward.fill", tint: session.fastForward ? .black : .white, width: width,
+                         fill: session.fastForward ? .white : nil) {
+                session.setFastForward(!session.fastForward)
             }
-            .accessibilityLabel(fastForward ? "Fast forward on" : "Fast forward off")
+            .accessibilityLabel(session.fastForward ? "Fast forward on" : "Fast forward off")
             chromeButton("pause.fill", tint: .white, width: width) {
-                menuOpen = true
+                session.setMenuOpen(true)
             }
             .accessibilityLabel("Pause menu")
             chromeButton(soundOn ? "speaker.wave.2.fill" : "speaker.slash.fill", tint: .white, width: width) {
@@ -617,7 +619,7 @@ public struct PlayView: View {
             .accessibilityLabel(soundOn ? "Sound on" : "Sound off")
         }
         .frame(maxWidth: .infinity)
-        .disabled(core == nil || phase != .running)
+        .disabled(session.core == nil || session.phase != .running)
         .opacity(chromeShown ? 1 : 0)
         .allowsHitTesting(chromeShown)
         .animation(.easeOut(duration: 0.25), value: chromeShown)
@@ -674,12 +676,12 @@ public struct PlayView: View {
 
     @ViewBuilder
     private var statusOverlay: some View {
-        switch phase {
+        switch session.phase {
         case .loading:
             // The spinner sits on the game screen; a slow or stuck load must not trap the
             // player, so a close button waits in the corner.
             Button {
-                Task { await leave(autoSave: false) }
+                Task { await session.leave(autoSave: false) }
             } label: {
                 Image(systemName: "xmark")
                     .font(.body.weight(.semibold))
@@ -687,7 +689,7 @@ public struct PlayView: View {
             }
             .buttonStyle(.glass)
             .tint(.white)
-            .disabled(didLeave)
+            .disabled(session.didLeave)
             .accessibilityLabel("Cancel")
             .accessibilityIdentifier("play.cancelLoading")
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -740,15 +742,15 @@ public struct PlayView: View {
         ZStack {
             Color.black.opacity(0.35)
                 .ignoresSafeArea()
-                .onTapGesture { if !leaving { menuOpen = false } }
+                .onTapGesture { if !session.leaving { session.setMenuOpen(false) } }
             PlayMenuView(
                 title: game.displayName,
                 systemName: system.displayName,
-                supportsSaveState: core?.supportsSaveState ?? false,
-                saveEntries: saveEntries,
-                inGameSaveDate: inGameSaveDate,
-                busy: busy || leaving || importingSave,
-                leaving: leaving,
+                supportsSaveState: session.core?.supportsSaveState ?? false,
+                saveEntries: session.saveEntries,
+                inGameSaveDate: session.inGameSaveDate,
+                busy: session.busy || session.leaving || session.importingSave,
+                leaving: session.leaving,
                 hasController: controllers.hasController,
                 controllerName: controllers.controllerName,
                 haptics: $haptics,
@@ -756,11 +758,11 @@ public struct PlayView: View {
                 touchWithController: $touchWithController,
                 landscapeFill: $landscapeFill,
                 pspResolution: system == .psp ? $pspResolution : nil,
-                onResume: { menuOpen = false },
-                onSave: { Task { await quickSave() } },
-                onLoadCommand: { submitLoadCommand($0) },
-                onImportSave: { if !importingSave { showSaveImporter = true } },
-                onQuit: { if !importingSave { Task { await leave(autoSave: true) } } }
+                onResume: { session.setMenuOpen(false) },
+                onSave: { Task { await session.quickSave() } },
+                onLoadCommand: { session.submitLoadCommand($0) },
+                onImportSave: { if !session.importingSave { showSaveImporter = true } },
+                onQuit: { if !session.importingSave { Task { await session.leave(autoSave: true) } } }
             )
             .padding(20)
         }
@@ -770,455 +772,22 @@ public struct PlayView: View {
 
     // MARK: - Actions
 
-    private func setFastForward(_ enabled: Bool) {
-        fastForward = enabled
-        core?.setFastForward(enabled)
-    }
-
-    private func applyAudioSettings() {
-        core?.setAudio(enabled: soundOn, respectSilentSwitch: respectSilentSwitch)
-    }
-
-    private func showToast(_ text: String) {
-        let next = Toast(text: text)
-        toast = next
-        AccessibilityNotification.Announcement(text).post()
-        Task { @MainActor in
-            try? await Task.sleep(for: .seconds(1.6))
-            if toast == next { toast = nil }
-        }
-    }
-
-    private func refreshSaveEntries() {
-        saveEntries = SaveStateStore.resolvedEntries(system: system, gameID: game.id)
-        inGameSaveDate = InGameSave.lastSaved(for: game, paths: SavePaths())
-    }
-
-    /// Writes to a staging file, then rotates it in as the newest of five saves.
-    private func writeQuickSave(_ core: any EmulatorCore) async throws {
-        // One writer at a time: every caller claims `busy` before its first await.
-        assert(busy, "writeQuickSave runs only while busy is held")
-        let staged = try SaveStateStore.stagingSaveURL(system: system, gameID: game.id)
-        do {
-            try await core.saveState(to: staged)
-            try SaveStateStore.commitStagedQuickSave(staged, system: system, gameID: game.id)
-        } catch {
-            SaveStateStore.discardPendingQuickSave(system: system, gameID: game.id)
-            throw error
-        }
-        refreshSaveEntries()
-    }
-
-    private func quickSave() async {
-        guard let core, core.supportsSaveState, !busy else { return }
-        busy = true
-        defer { busy = false }
-        do {
-            try await writeQuickSave(core)
-            menuOpen = false
-            showToast("State saved")
-        } catch {
-            showToast("Save failed: \(error.localizedDescription)")
-        }
-    }
-
-    private func submitLoadCommand(_ command: PlayLoadCommand) {
-        loadCoordinator.submit(command) { command, stillCurrent in
-            await PlayLoadDriver.run(
-                command,
-                context: PlayLoadDriver.Context(
-                    core: core,
-                    saveBusy: busy,
-                    entries: saveEntries,
-                    // The menu is open, so the game is paused; loading closes the menu and resumes.
-                    wasPaused: true,
-                    pausedForBackground: false,
-                    system: system,
-                    gameID: game.id
-                ),
-                apply: { applyLoadEffect($0, command: command) },
-                bootFresh: { await restartFromScratch() },
-                shouldAbandon: { !stillCurrent() || didLeave }
-            )
-        }
-    }
-
-    private func applyLoadEffect(_ effect: PlayLoadDriver.Effect, command: PlayLoadCommand) {
-        switch effect {
-        case .status(let line):
-            if line.hasPrefix("Quick load OK") || line.hasPrefix("Loaded previous") {
-                menuOpen = false
-            }
-            showToast(line)
-        case .alert(let message):
-            alertMessage = message
-        case .refreshEntries:
-            refreshSaveEntries()
-        case .setBusy(let value):
-            busy = value
-        }
-    }
-
-    /// Reset (Saves menu): states are already deleted; boot again without auto-resume.
-    private func restartFromScratch() async {
-        guard !importingSave else { return }
-        menuOpen = false
-        await reboot(autoResume: false)
-    }
-
-    private func reboot(autoResume: Bool) async {
-        sessionToken = sessionToken.bumped()
-        casting.attach(video: nil)
-        core?.stop()
-        core = nil
-        autoResumePending = false
-        input.releaseAll()
-        fastForward = false
-        sawFirstFrame = false
-        slowStartHint = false
-        refreshSaveEntries()
-        await boot(autoResume: autoResume)
-    }
-
-    // MARK: - Battery save import
-
-    private func handleSaveImportSelection(_ result: Result<[URL], Error>) {
-        switch result {
-        case .failure(let error):
-            saveImportMessage = error.localizedDescription
-        case .success(let urls):
-            guard let picked = urls.first, !importingSave else { return }
-            // Logged (access, alias, readable); an alias is read where it points. The access
-            // stays until the import has finished or failed.
-            let access = SecurityScopedAccess([picked])
-            let url = access.readURLs[0]
-            let importer = saveImporter
-            let game = game
-            // Planning reads the file (and walks a PSP folder in coordinated reads), so it runs
-            // off the main actor; Import, Reset and Quit wait meanwhile.
-            importingSave = true
-            Task {
-                let planned = await Task.detached(priority: .userInitiated) {
-                    Result { try importer.planImport(from: url, for: game) }
-                }.value
-                importingSave = false
-                switch planned {
-                case .success(let plan):
-                    let pending = PendingSaveImport(url: url, access: access, plan: plan)
-                    if plan.replacesExisting {
-                        pendingImport = pending
-                    } else {
-                        commitSaveImport(pending, overwrite: false)
-                    }
-                case .failure(let error):
-                    access.stop()
-                    // Said when Files didn't grant access, so the alert tells the whole story.
-                    saveImportMessage = error.localizedDescription
-                        + (access.refused.isEmpty ? "" : " Files didn't give RetroPlay access to it.")
-                }
-            }
-        }
-    }
-
-    private func cancelPendingImport() {
-        pendingImport?.access.stop()
-        pendingImport = nil
-    }
-
-    private func commitSaveImport(_ pending: PendingSaveImport, overwrite: Bool) {
-        Task { await performSaveImport(pending, overwrite: overwrite) }
-    }
-
-    private func performSaveImport(_ pending: PendingSaveImport, overwrite: Bool) async {
-        guard !importingSave else { return }
-        importingSave = true
-        defer {
-            importingSave = false
-            pending.access.stop()
-        }
-        guard await BatterySaveReload.waitForSaveIdle(isSaveBusy: { busy }) else {
-            saveImportMessage = BatterySaveReload.saveIdleTimeoutNotice
-            return
-        }
-        // Stop the game first: its teardown flush would otherwise overwrite the imported file.
-        if let running = core {
-            // Keep the session: if the save cannot be written, change nothing.
-            if running.supportsSaveState, !autoResumePending {
-                // Held across the await below too: a background save must not start a second
-                // write of the same staging file meanwhile (invariant T4).
-                busy = true
-                // A core stopped on a runtime error would save (and later resume) the broken state.
-                if await !running.hadRuntimeError() {
-                    running.pause()
-                    do {
-                        try await writeQuickSave(running)
-                    } catch {
-                        busy = false
-                        saveImportMessage = "Couldn't save your progress before importing, so nothing was changed. \(error.localizedDescription)"
-                        return
-                    }
-                }
-                busy = false
-            }
-            guard !didLeave, core === running else { return }
-            sessionToken = sessionToken.bumped()
-            casting.attach(video: nil)
-            core = nil
-            await running.stopAndWait()
-        }
-        var imported = false
-        do {
-            // Off the main actor: a coordinated read of a file in iCloud Drive or on a share
-            // can wait. The source's security scope stays open until this function returns
-            // (the defer above), and the game is already stopped.
-            // Marked to boot fresh as part of the install, as the library import does: if the
-            // app ends before a new quick save, the next launch mustn't resume the old one.
-            let plan = pending.plan
-            let source = pending.url
-            let gameID = game.id
-            try await Task.detached(priority: .userInitiated) {
-                try LibrarySaveImporter.install(plan, from: source, overwrite: overwrite, gameIDs: [gameID])
-            }.value
-            imported = true
-            // A warning (a save RetroPlay couldn't check is this game's) stays until it's read.
-            if let warning = pending.plan.warning {
-                saveImportMessage = warning
-            } else {
-                showToast("Imported \(pending.plan.sourceDescription)")
-            }
-        } catch {
-            saveImportMessage = error.localizedDescription
-        }
-        // Rechecked: the player may have left while the save was written.
-        if !didLeave {
-            menuOpen = false
-            // Imported: boot fresh so the new battery save is what the game reads (a save
-            // state would carry the old one). Failed: pick up from the save just written.
-            await reboot(autoResume: !imported)
-        }
-    }
-
-    // MARK: - Leaving
-
-    /// Auto-saves (when asked and possible), then stops the core and dismisses. Runs once.
-    private func leave(autoSave: Bool) async {
-        guard !didLeave else { return }
-        didLeave = true
-        leaving = true
-        loadCoordinator.cancel()
-        let idle = await BatterySaveReload.waitForSaveIdle(isSaveBusy: { busy })
-        if autoSave, LeavePlayPolicy.shouldAutoSaveAfterWaiting(saveStillBusy: !idle),
-           // Before the N64 resume lands the core shows the intro; saving would replace slot 0.
-           !autoResumePending,
-           let core, core.supportsSaveState {
-            // Claimed before the await below, so no other writer starts meanwhile (invariant T4).
-            busy = true
-            defer { busy = false }
-            // A core stopped on a runtime error would save (and later resume) the broken state.
-            if await !core.hadRuntimeError() {
-                core.pause()
-                do {
-                    try await writeQuickSave(core)
-                } catch {
-                    NSLog("RP auto-save failed system=%@ error=%@", system.rawValue, String(describing: error))
-                }
-            }
-        }
-        sessionToken = sessionToken.bumped()
-        shutdown()
-        dismiss()
-    }
-
-    private func shutdown() {
-        controllers.stop()
-        input.releaseAll()
-        input.onChange = nil
-        casting.attach(video: nil)
-        core?.stop()
-        core = nil
-    }
-
-    private func handleScenePhase(_ newPhase: ScenePhase) {
-        guard let core else { return }
-        switch newPhase {
-        case .active:
-            if !menuOpen { core.resume() }
-        case .inactive:
-            // Control Center, a call banner: pause only; the player is usually coming back.
-            input.releaseAll()
-            core.pause()
-            core.flushSaveData()
-        case .background:
-            input.releaseAll()
-            core.pause()
-            core.flushSaveData()
-            saveForBackground(core)
-        @unknown default:
-            break
-        }
-    }
-
-    /// iOS may end a backgrounded app without warning; keep a save state of where the
-    /// player was. Runs inside a background task so the write can finish.
-    private func saveForBackground(_ core: any EmulatorCore) {
-        guard core.supportsSaveState, phase == .running, !busy, !leaving, !didLeave,
-              !autoResumePending
-        else { return }
-        busy = true
-        let task = BackgroundTask(name: "RetroPlay.BackgroundSave")
-        Task { @MainActor in
-            defer {
-                busy = false
-                task.end()
-            }
-            // A core stopped on a runtime error would save (and later resume) the broken state.
-            guard await !core.hadRuntimeError(), self.core === core else { return }
-            do {
-                try await writeQuickSave(core)
-            } catch {
-                NSLog("RP background save failed system=%@ error=%@", system.rawValue, String(describing: error))
-            }
-        }
-    }
-
-    // MARK: - Boot
-
     private func startControllers() {
         controllers.onState = { [input, menuGate] pad in
             input.applyPhysical(menuGate.filter(pad))
         }
-        controllers.onMenu = {
-            // Nothing to pause while loading, failed, or quitting.
-            guard phase == .running, !leaving else { return }
-            menuOpen.toggle()
-        }
+        controllers.onMenu = { session.toggleMenuFromController() }
         controllers.start()
     }
 
-    private func boot(autoResume: Bool = true) async {
-        guard core == nil, !didLeave else { return }
-        let token = sessionToken
-        phase = .loading
-        let instance = CoreFactory.makeCore(for: system)
-        input.onChange = { [weak instance] state in
-            instance?.setInput(state)
-        }
-
-        do {
-            try PSPROMOwnership.validate(romURL: romURL, game: game)
-            try await instance.loadROM(at: romURL, saves: SavePaths())
-        } catch {
-            guard token.isCurrent(live: sessionToken) else { return }
-            phase = .failed(error.localizedDescription)
-            return
-        }
-        // The view may have been closed (or restarted) while the ROM was loading.
-        guard !Task.isCancelled, token.isCurrent(live: sessionToken), !didLeave else {
-            instance.stop()
-            return
-        }
-
-        // Saves imported from the library since the last session: boot fresh, as an in-game
-        // import does, since the quick save would bring the old save back.
-        let freshAfterImport = autoResume && FreshBoot.isPending(game.id, system: system, paths: SavePaths())
-        let autoResume = autoResume && !freshAfterImport
-        let importedAt = FreshBoot.importDate(game.id, paths: SavePaths())
-
-        // Re-entering a game continues from the save written when it was last left.
-        // mupen64plus-next rejects retro_unserialize until its first retro_run, so N64
-        // resumes after the first frame instead of before start().
-        let resumeBeforeStart = system != .n64
-        var resumeStatus = AutoResumeLoader.Status.firstRun
-        if autoResume, resumeBeforeStart {
-            resumeStatus = await AutoResumeLoader.apply(
-                core: instance,
-                system: system,
-                gameID: game.id,
-                resumeAfterLoad: false,
-                notBefore: importedAt,
-                shouldContinue: { token.isCurrent(live: sessionToken) && !didLeave }
-            )
-            refreshSaveEntries()
-        }
-        guard token.isCurrent(live: sessionToken), !didLeave else {
-            instance.stop()
-            return
-        }
-
-        autoResumePending = autoResume && !resumeBeforeStart
-        core = instance
-        casting.attach(video: instance.video)
-        instance.setInput(input.state)
-        instance.setAudio(enabled: soundOn, respectSilentSwitch: respectSilentSwitch)
-        instance.start()
-        if autoResume, !resumeBeforeStart {
-            await waitForFirstFrame(instance, timeout: .seconds(15))
-            guard token.isCurrent(live: sessionToken), !didLeave else { return }
-            resumeStatus = await AutoResumeLoader.apply(
-                core: instance,
-                system: system,
-                gameID: game.id,
-                resumeAfterLoad: false,
-                notBefore: importedAt,
-                shouldContinue: { token.isCurrent(live: sessionToken) && !didLeave }
-            )
-            // A newer boot owns the flag once the token moved on.
-            guard token.isCurrent(live: sessionToken) else { return }
-            autoResumePending = false
-            refreshSaveEntries()
-            guard !didLeave else { return }
-            if isAppActive && !menuOpen {
-                instance.resume()
-            }
-        }
-        if !isAppActive || menuOpen {
-            instance.pause()
-        }
-        phase = .running
-        #if DEBUG
-        NSLog("RP_SMOKE resume %@", String(describing: resumeStatus))
-        #endif
-        switch resumeStatus {
-        case .loaded, .failed:
-            showToast(AutoResumeLoader.statusLine(for: resumeStatus))
-        case .firstRun, .cancelled:
-            if freshAfterImport { showToast("Started fresh with the imported save") }
-        }
-        if system == .psp {
-            watchForRuntimeError(instance)
-        }
-        // Not awaited: Restart and Import call boot and must not wait on the first frame.
-        Task { await watchFirstFrame(instance) }
-    }
-
-    /// The save is loaded as soon as the core has drawn: looked at about once a frame (a frame
-    /// count read under a lock), not every 50 ms, which held each resume up by 25 ms on average.
-    private func waitForFirstFrame(_ instance: any EmulatorCore, timeout: Duration) async {
+    /// The UI's own wait: once the core has drawn, the "still waiting" hint goes (or, after 8 s,
+    /// shows), and a smoke run presses its buttons.
+    private func watchFirstFrame() async {
+        sawFirstFrame = false
+        slowStartHint = false
+        guard let instance = session.core else { return }
         let started = ContinuousClock.now
-        while instance.video.frameCount == 0, ContinuousClock.now - started < timeout, !didLeave {
-            try? await Task.sleep(for: .milliseconds(8))
-        }
-    }
-
-    /// PPSSPP can stop on an unrecoverable error (e.g. inside a SAVEDATA dialog) without
-    /// crashing. Say so instead of leaving a silently frozen screen.
-    private func watchForRuntimeError(_ instance: any EmulatorCore) {
-        Task { @MainActor in
-            while core === instance, !didLeave {
-                try? await Task.sleep(for: .milliseconds(500))
-                guard core === instance else { return }
-                if await instance.hadRuntimeError() {
-                    alertMessage = "PPSSPP hit an unrecoverable error. Load a save state, or quit and reopen the game."
-                    NSLog("RP_PPSSPP runtime error game=%@", game.id.uuidString)
-                    return
-                }
-            }
-        }
-    }
-
-    private func watchFirstFrame(_ instance: any EmulatorCore) async {
-        let started = ContinuousClock.now
-        while !Task.isCancelled, core === instance {
+        while !Task.isCancelled, session.core === instance {
             if instance.video.frameCount > 0 {
                 sawFirstFrame = true
                 slowStartHint = false
@@ -1268,7 +837,7 @@ public struct PlayView: View {
         if UserDefaults.standard.bool(forKey: "RetroPlaySmokeMenu") {
             Task { @MainActor in
                 try? await Task.sleep(for: .seconds(5))
-                menuOpen = true
+                session.setMenuOpen(true)
             }
         }
     }
