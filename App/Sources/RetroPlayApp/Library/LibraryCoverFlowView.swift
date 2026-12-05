@@ -20,6 +20,10 @@ struct LibraryCoverFlowView<Header: View>: View {
     /// Bumped when a cover changes (box art downloaded, the player's pictures), so the 3D scene
     /// draws the covers again.
     var artRevision = 0
+    /// Revision incremented whenever `games` changes, so swipe ticks avoid O(n) comparisons.
+    var gamesRevision: Int? = nil
+    /// Precomputed `game.id -> index` map matching `games`.
+    var gameIndexByID: [UUID: Int]? = nil
     /// Reads covers near the middle one ahead of time (the index shown, and how far either way).
     var prefetchCovers: (_ index: Int, _ reach: Int) -> Void = { _, _ in }
     @ViewBuilder let header: () -> Header
@@ -48,15 +52,33 @@ struct LibraryCoverFlowView<Header: View>: View {
         let ids: [UUID]
     }
 
+    /// Cheap change trigger when `gamesRevision` is provided (O(1) per swipe tick).
+    private struct ListTrigger: Equatable {
+        let filter: SystemTab
+        let revision: Int?
+        let fallbackIDs: [UUID]?
+    }
+
     private var focusedGame: LibraryGame? {
         games.isEmpty ? nil : games[min(liveIndex, games.count - 1)]
     }
 
-    /// The tallest cover shape among the games in the row, so every cover can share one width.
-    /// From each system's box shape, with a little room for box art that runs taller.
-    private var tallestAspect: Double {
-        let shapes = games.map { Double(RetroPlayTheme.boxArtAspect($0.systemID)) }
-        return (shapes.min() ?? 0.71) * 0.97
+    /// Tallest cover aspect and deepest box across the systems present in `games` (stops as soon
+    /// as all 9 systems have been seen, without allocating intermediate arrays).
+    private var boxBounds: (tallestAspect: Double, deepest: Double) {
+        guard !games.isEmpty else { return (0.71 * 0.97, 0) }
+        var seen = Set<SystemID>(minimumCapacity: SystemID.allCases.count)
+        let allCount = SystemID.allCases.count
+        var minAspect = Double.infinity
+        var maxDepth = 0.0
+        for game in games {
+            if seen.insert(game.systemID).inserted {
+                minAspect = min(minAspect, Double(RetroPlayTheme.boxArtAspect(game.systemID)))
+                maxDepth = max(maxDepth, CoverFlow.boxDepth(game.systemID))
+                if seen.count == allCount { break }
+            }
+        }
+        return ((minAspect.isFinite ? minAspect : 0.71) * 0.97, maxDepth)
     }
 
     var body: some View {
@@ -87,8 +109,11 @@ struct LibraryCoverFlowView<Header: View>: View {
                 .accessibilityValue("\(liveIndex)")
         }
         #endif
-        .onChange(of: ListKey(filter: filter, ids: games.map(\.id)), initial: true) { old, new in
-            listChanged(from: listKey, to: new)
+        .onChange(
+            of: ListTrigger(filter: filter, revision: gamesRevision, fallbackIDs: gamesRevision == nil ? games.map(\.id) : nil),
+            initial: true
+        ) { _, _ in
+            listChanged(from: listKey, to: ListKey(filter: filter, ids: games.map(\.id)))
         }
         // The covers either side, a screen and a half's worth, ready before a swipe brings them.
         .onChange(of: liveIndex, initial: true) { _, index in
@@ -135,7 +160,9 @@ struct LibraryCoverFlowView<Header: View>: View {
         let landscape = page.width > page.height
         let bottomRoom = landscape ? page.bottom : 0
         let room = page.height + bottomRoom - captionHeight - (landscape ? 24 : 32)
-        let deepest = games.map { CoverFlow.boxDepth($0.systemID) }.max() ?? 0
+        let bounds = boxBounds
+        let tallestAspect = bounds.tallestAspect
+        let deepest = bounds.deepest
         // Turned covers' near edges reach past the slot: size the row with that room taken
         // off, and leave it below the covers so they clear the caption.
         let overhang = CGFloat(CoverFlow.Metrics.fitting(
@@ -155,6 +182,8 @@ struct LibraryCoverFlowView<Header: View>: View {
                     Spacer(minLength: 0)
                     CoverFlowRow(
                         games: games,
+                        gamesRevision: gamesRevision,
+                        gameIndexByID: gameIndexByID,
                         filter: filter,
                         metrics: metrics,
                         width: page.width,
@@ -367,6 +396,8 @@ private func coverFlowLastPlayedText(_ date: Date?) -> String? {
 /// row again.
 private struct CoverFlowRow: View, Equatable {
     let games: [LibraryGame]
+    let gamesRevision: Int?
+    let gameIndexByID: [UUID: Int]?
     /// What `move` and `settle` remember the middle game for.
     let filter: SystemTab
     let metrics: CoverFlow.Metrics
@@ -392,7 +423,13 @@ private struct CoverFlowRow: View, Equatable {
 
     /// The actions are left out: they read only what's compared here (and state).
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.games == rhs.games && lhs.filter == rhs.filter && lhs.metrics == rhs.metrics
+        let sameGames: Bool
+        if let l = lhs.gamesRevision, let r = rhs.gamesRevision {
+            sameGames = l == r
+        } else {
+            sameGames = lhs.games == rhs.games
+        }
+        return sameGames && lhs.filter == rhs.filter && lhs.metrics == rhs.metrics
             && lhs.width == rhs.width && lhs.missingGameIDs == rhs.missingGameIDs
             && lhs.lastPlayed == rhs.lastPlayed && lhs.artRevision == rhs.artRevision
     }
@@ -416,6 +453,7 @@ private struct CoverFlowRow: View, Equatable {
         let stageHeight = (metrics.coverHeight + metrics.overhang + 24) * 2
         let input = CoverFlowScene.Input(
             games: games,
+            gamesRevision: gamesRevision,
             stage: CoverFlow.Stage(metrics: metrics),
             size: CGSize(width: width, height: stageHeight),
             missing: missingGameIDs,
@@ -425,7 +463,8 @@ private struct CoverFlowRow: View, Equatable {
         )
         return ScrollView(.horizontal) {
             LazyHStack(spacing: 0) {
-                ForEach(Array(games.enumerated()), id: \.element.id) { index, game in
+                ForEach(games) { game in
+                    let index = gameIndexByID?[game.id] ?? games.firstIndex(where: { $0.id == game.id }) ?? 0
                     coverButton(game, index: index, metrics: metrics)
                         .frame(width: metrics.step, height: metrics.coverHeight)
                         // One fixed order (earlier games on top), so covers never swap

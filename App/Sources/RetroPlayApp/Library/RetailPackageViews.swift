@@ -13,6 +13,18 @@ struct PackageBandView: View {
     /// Turn the name to read down the band (a narrow spine band, or a leading front band).
     var verticalLabel = false
 
+    /// One 1×3 horizontal line tile, repeated instead of filling paths in a Canvas per band.
+    private static let gridLineTile: Image = {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 2
+        format.opaque = false
+        let ui = UIGraphicsImageRenderer(size: CGSize(width: 1, height: 3), format: format).image { ctx in
+            UIColor.white.withAlphaComponent(0.2).setFill()
+            ctx.fill(CGRect(x: 0, y: 2, width: 1, height: 0.7))
+        }
+        return Image(uiImage: ui)
+    }()
+
     var body: some View {
         GeometryReader { geo in
             let size = geo.size
@@ -31,14 +43,8 @@ struct PackageBandView: View {
         case .plain:
             EmptyView()
         case .gridLines:
-            Canvas { context, size in
-                var y: CGFloat = 2
-                while y < size.height {
-                    context.fill(Path(CGRect(x: 0, y: y, width: size.width, height: 0.7)),
-                                 with: .color(.white.opacity(0.2)))
-                    y += 3
-                }
-            }
+            Self.gridLineTile
+                .resizable(resizingMode: .tile)
         case .colorBars:
             let bars: [Color] = [
                 Color(red: 0.85, green: 0.15, blue: 0.15), Color(red: 0.15, green: 0.6, blue: 0.25),

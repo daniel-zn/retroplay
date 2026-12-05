@@ -13,8 +13,22 @@ struct GameArtworkView: View {
     var cornerRadius: CGFloat = 12
     /// Label title size; tiles use the default, wide cards go larger.
     var labelTitleSize: CGFloat = 13
+    /// Draws only the system background without the title (cached as a per-system template).
+    var omitLabelTitle = false
 
     @Environment(\.colorScheme) private var colorScheme
+
+    /// One 1×3 scanline tile, repeated by SwiftUI instead of stroking dozens of paths per tile.
+    private static let scanlineTile: Image = {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = false
+        let ui = UIGraphicsImageRenderer(size: CGSize(width: 1, height: 3), format: format).image { ctx in
+            UIColor.black.withAlphaComponent(0.14).setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 1, height: 1))
+        }
+        return Image(uiImage: ui)
+    }()
 
     var body: some View {
         Color.clear
@@ -76,34 +90,27 @@ struct GameArtworkView: View {
                 startPoint: .topLeading,
                 endPoint: .bottomTrailing
             )
-            Canvas { context, size in
-                // CRT scanlines.
-                var y: CGFloat = 0
-                while y < size.height {
-                    context.fill(
-                        Path(CGRect(x: 0, y: y, width: size.width, height: 1)),
-                        with: .color(.black.opacity(0.14))
-                    )
-                    y += 3
+            Self.scanlineTile
+                .resizable(resizingMode: .tile)
+            if !omitLabelTitle {
+                VStack(alignment: .leading, spacing: 0) {
+                    Spacer(minLength: 4)
+                    // Drawn into the art, so sized to the tile rather than Dynamic Type (the
+                    // title under the tile grows instead); at larger text sizes a long word
+                    // would otherwise break mid-word.
+                    Text(game.displayName)
+                        .font(RetroPlayFont.fixed(labelTitleSize + 3))
+                        .foregroundStyle(.white)
+                        .lineSpacing(0)
+                        .lineLimit(4)
+                        .minimumScaleFactor(0.6)
+                        .allowsTightening(true)
+                        .multilineTextAlignment(.leading)
+                        .shadow(color: .black.opacity(0.5), radius: 0, x: 1, y: 1)
                 }
+                .padding(8)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             }
-            VStack(alignment: .leading, spacing: 0) {
-                Spacer(minLength: 4)
-                // Drawn into the art, so sized to the tile rather than Dynamic Type (the
-                // title under the tile grows instead); at larger text sizes a long word
-                // would otherwise break mid-word.
-                Text(game.displayName)
-                    .font(RetroPlayFont.fixed(labelTitleSize + 3))
-                    .foregroundStyle(.white)
-                    .lineSpacing(0)
-                    .lineLimit(4)
-                    .minimumScaleFactor(0.6)
-                    .allowsTightening(true)
-                    .multilineTextAlignment(.leading)
-                    .shadow(color: .black.opacity(0.5), radius: 0, x: 1, y: 1)
-            }
-            .padding(8)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
     }
 }
@@ -159,9 +166,13 @@ struct GameTileView: View {
                         cornerRadius: 8
                     )
                     .aspectRatio(CoverArt.aspect(cover, game: game), contentMode: .fit)
-                    // Box art carries the system's own branding, and any other cover the
-                    // system's package band.
-                    .shadow(color: .black.opacity(colorScheme == .dark ? 0.4 : 0.12), radius: 6, y: 3)
+                    // Cast the shadow from a plain rounded rectangle behind the opaque cover
+                    // so Core Animation skips rasterizing the cover subtree offscreen per tile.
+                    .background {
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(RetroPlayTheme.card(for: colorScheme))
+                            .shadow(color: .black.opacity(colorScheme == .dark ? 0.4 : 0.12), radius: 6, y: 3)
+                    }
                 }
 
             Text(game.displayName)
