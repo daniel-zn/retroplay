@@ -422,8 +422,13 @@ public final class LibraryStore: ObservableObject {
         var tracksForCue: [URL: (picked: [URL], expected: [String])] = [:]
         var companionPaths = Set<String>()
         for (cue, names) in cueSheets {
+            let cueFolder = Self.resolvedPath(of: cue.deletingLastPathComponent())
             let picked = names.compactMap { name in
-                urls.first { $0.lastPathComponent.lowercased() == name.lowercased() }
+                let lower = name.lowercased()
+                return urls.first {
+                    $0.lastPathComponent.lowercased() == lower
+                        && Self.resolvedPath(of: $0.deletingLastPathComponent()) == cueFolder
+                }
             }
             tracksForCue[cue] = (picked, names)
             companionPaths.formUnion(picked.map(\.path))
@@ -450,7 +455,9 @@ public final class LibraryStore: ObservableObject {
                 plan.jobs.append(ImportJob(
                     source: url,
                     originalName: originalName,
-                    destinationName: "\(folder)/\(originalName)",
+                    // The sheet takes its folder's name ("Game-1/Game-1.cue"): saves are keyed
+                    // by the sheet's base name, which must not be another game's (F11).
+                    destinationName: "\(folder)/\(folder).\((originalName as NSString).pathExtension)",
                     fileExtension: ext,
                     companions: tracks.picked,
                     expectedCompanions: tracks.expected
@@ -637,7 +644,7 @@ public final class LibraryStore: ObservableObject {
             .appendingPathComponent(".importing-\(UUID().uuidString)", isDirectory: true)
         do {
             try fileManager.createDirectory(at: temporary, withIntermediateDirectories: true)
-            try fileManager.copyItem(at: sheet, to: temporary.appendingPathComponent(job.originalName))
+            try fileManager.copyItem(at: sheet, to: temporary.appendingPathComponent(destination.lastPathComponent))
             let sizes = job.companions.map { track -> Int64? in
                 let accessed = track.startAccessingSecurityScopedResource()
                 defer { if accessed { track.stopAccessingSecurityScopedResource() } }
