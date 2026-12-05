@@ -43,9 +43,11 @@ final class LibretroSystemsTests: XCTestCase {
         }
     }
 
+    /// Every system driven through LibretroHost names its embedded core framework.
     func testEveryLibretroSystemNamesItsCore() {
         let libretro = SystemID.allCases.filter { $0.libretroCore != nil }
-        XCTAssertEqual(Set(libretro), [.nes, .snes, .genesis, .atari7800, .ps1])
+        XCTAssertEqual(Set(libretro), [.n64, .nes, .snes, .genesis, .atari7800, .ps1])
+        XCTAssertEqual(SystemID.n64.libretroCore, "mupen64plus")
         XCTAssertEqual(SystemID.ps1.libretroCore, "pcsx_rearmed")
         XCTAssertEqual(SystemID.genesis.libretroCore, "clownmdemu")
         XCTAssertNil(SystemID.psp.libretroCore)

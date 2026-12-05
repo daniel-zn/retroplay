@@ -48,7 +48,8 @@ public enum SystemID: String, CaseIterable, Codable, Sendable, Identifiable {
     /// (nil for the systems with their own native bridge).
     public var libretroCore: String? {
         switch self {
-        case .gba, .n64, .nds, .psp: return nil
+        case .gba, .nds, .psp: return nil
+        case .n64: return "mupen64plus"
         case .nes: return "nestopia"
         case .snes: return "bsnes"
         case .genesis: return "clownmdemu"

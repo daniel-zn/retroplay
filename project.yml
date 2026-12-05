@@ -76,12 +76,13 @@ targets:
       # Vulkan on Metal for PPSSPP's GPU renderer, linked statically (as PPSSPP's App Store build does).
       - framework: App/Vendor/Output/MoltenVK.xcframework
         embed: false
-      - framework: App/Vendor/Output/mupen64plus.xcframework
-        embed: true
       - framework: App/Vendor/Output/melonDS.xcframework
         embed: false
       # libretro cores: embedded, not linked. LibretroHost dlopens each one, so their
       # identical retro_* symbols never meet.
+      - framework: App/Vendor/Output/mupen64plus.xcframework
+        embed: true
+        link: false
       - framework: App/Vendor/Output/nestopia.xcframework
         embed: true
         link: false
