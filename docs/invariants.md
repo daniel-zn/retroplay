@@ -74,7 +74,7 @@ before the fix and prints the counterexample.
 
 | ID | Invariant | Status | Evidence |
 |---|---|---|---|
-| P1 | One unreadable library row never empties the library or is lost on the next save. | **fixed** | Rows now decode one by one. Unreadable ones are kept as raw JSON, written back on `save()` and backed up once (`LibraryStore.swift:53`). Test: `LibraryStoreLoadTests.testUnreadableRowKeepsOtherRowsAndSurvivesSave`. |
+| P1 | One unreadable library row never empties the library or is lost on the next save. | **fixed** | The whole file decodes in one pass; if that fails, rows decode one by one. Unreadable ones are kept as raw JSON, written back on `save()` and backed up once (`LibraryStore.swift:53`). Test: `LibraryStoreLoadTests.testUnreadableRowKeepsOtherRowsAndSurvivesSave`. |
 | P2 | Older library formats still decode. | **proved** | `LibraryGame.init(from:)` uses `decodeIfPresent` for every field added later. |
 | P3 | Rows have unique UUIDs. | **proved** | Generated once and decoded unchanged. |
 

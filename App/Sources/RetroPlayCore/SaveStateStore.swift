@@ -138,14 +138,54 @@ public enum SaveStateStore: Sendable {
         return [pending] + committed
     }
 
-    /// Newest available quick-save entry (slot 0 when present, otherwise the next oldest slot).
+    /// Newest available quick-save entry (pending when present, then slot 0, then older slots).
     public static func newestEntry(
         system: SystemID,
         gameID: UUID,
         paths: SavePaths = SavePaths(),
         fileManager: FileManager = .default
     ) -> Entry? {
-        resolvedEntries(system: system, gameID: gameID, paths: paths, fileManager: fileManager).first
+        let dir = quickSaveDirectory(system: system, gameID: gameID, paths: paths)
+        if let pending = pendingEntry(directory: dir, fileManager: fileManager) {
+            return pending
+        }
+        for slot in 0..<maximumSaveCount {
+            if let entry = entryIfPresent(slot: slot, directory: dir, fileManager: fileManager) {
+                return entry
+            }
+        }
+        return nil
+    }
+
+    /// Modification date of the newest save state for each game in `games` that has one.
+    /// Lists only the state folders that exist under `States/<system>/` rather than probing
+    /// every slot of every library game (which did 6 `stat` calls per game across 2,000 games).
+    public static func newestDates(
+        for games: [LibraryGame],
+        paths: SavePaths = SavePaths(),
+        fileManager: FileManager = .default
+    ) -> [UUID: Date] {
+        guard !games.isEmpty else { return [:] }
+        var systemsByID: [UUID: SystemID] = Dictionary(minimumCapacity: games.count)
+        var systems = Set<SystemID>()
+        for game in games {
+            systemsByID[game.id] = game.systemID
+            systems.insert(game.systemID)
+        }
+        var result: [UUID: Date] = [:]
+        for system in systems {
+            let systemDir = paths.statesDirectory.appendingPathComponent(system.rawValue, isDirectory: true)
+            guard let names = try? fileManager.contentsOfDirectory(atPath: systemDir.path) else {
+                continue
+            }
+            for name in names {
+                guard let id = UUID(uuidString: name), systemsByID[id] == system else { continue }
+                if let date = newestEntry(system: system, gameID: id, paths: paths, fileManager: fileManager)?.modifiedAt {
+                    result[id] = date
+                }
+            }
+        }
+        return result
     }
 
     public static func removeAllSaves(

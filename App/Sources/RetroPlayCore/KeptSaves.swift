@@ -91,9 +91,11 @@ public enum KeptSaves {
         let addedIDs = Set(added.map(\.id))
         var attached: [LibraryGame] = []
         for system in Set(added.map(\.systemID)) where SaveFormat.of(system).layout == .batteryFile {
+            let kept = files(system: system, paths: paths, fileManager: fileManager)
+            guard !kept.isEmpty else { continue }
             let index = TitleIndex(games: library.filter { $0.systemID == system })
             var byGame: [UUID: (game: LibraryGame, files: [URL])] = [:]
-            for file in files(system: system, paths: paths, fileManager: fileManager) {
+            for file in kept {
                 let base = file.deletingPathExtension().lastPathComponent
                 let ext = file.pathExtension.lowercased()
                 guard let matches = TitleIndex.Tier.allCases.lazy

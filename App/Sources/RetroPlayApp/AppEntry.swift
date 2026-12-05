@@ -110,12 +110,7 @@ public struct RetroPlayRootView: View {
     }
 
     private var tabCounts: [SystemTab: Int] {
-        let bySystem = Dictionary(grouping: store.games, by: \.systemID).mapValues(\.count)
-        var counts: [SystemTab: Int] = [.all: store.games.count]
-        for tab in SystemTab.allCases {
-            if let system = tab.systemID { counts[tab] = bySystem[system] ?? 0 }
-        }
-        return counts
+        sortCache.tabCounts(for: store.games)
     }
 
     #if DEBUG
