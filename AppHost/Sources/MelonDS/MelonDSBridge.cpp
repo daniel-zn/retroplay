@@ -99,23 +99,25 @@ bool MelonDS_LoadROM(MelonDSHandle* h, const char* path, const char* savePath) {
     size_t romSize = 0;
     if (!readFileUnique(path, romBuf, romSize)) return false;
 
-    h->romPath = path;
-    h->savePath = savePath ? savePath : "";
-    h->save.clear();
-    h->saveDirty = false;
-
+    const std::string nextSavePath = savePath ? savePath : "";
     NDSCart::NDSCartArgs cartArgs {};
-    std::unique_ptr<u8[]> existing;
+    std::vector<u8> existing;
+    std::unique_ptr<u8[]> existingBuf;
     size_t existingSize = 0;
-    if (!h->savePath.empty() && readFileUnique(h->savePath.c_str(), existing, existingSize)) {
-        h->save.assign(existing.get(), existing.get() + existingSize);
-        cartArgs.SRAM = std::move(existing);
+    if (!nextSavePath.empty() && readFileUnique(nextSavePath.c_str(), existingBuf, existingSize)) {
+        existing.assign(existingBuf.get(), existingBuf.get() + existingSize);
+        cartArgs.SRAM = std::move(existingBuf);
         cartArgs.SRAMLength = (u32)existingSize;
     }
 
     // Cart userdata = handle, so Platform::WriteNDSSave reaches MelonDS_OnNDSSaveWritten.
     auto cart = NDSCart::ParseROM(std::move(romBuf), (u32)romSize, h, std::move(cartArgs));
     if (!cart) return false;
+
+    h->romPath = path;
+    h->savePath = nextSavePath;
+    h->save = std::move(existing);
+    h->saveDirty = false;
     h->nds->SetNDSCart(std::move(cart));
     bootCart(h);
     return true;

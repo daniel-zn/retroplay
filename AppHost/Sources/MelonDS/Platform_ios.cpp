@@ -42,7 +42,11 @@ bool CheckLocalFileWritable(const std::string& filepath) { return CheckFileWrita
 bool CloseFile(FileHandle* file) { return file ? fclose(reinterpret_cast<FILE*>(file)) == 0 : false; }
 bool IsEndOfFile(FileHandle* file) { return file ? feof(reinterpret_cast<FILE*>(file)) != 0 : true; }
 bool FileReadLine(char* str, int count, FileHandle* file) { return file && fgets(str, count, reinterpret_cast<FILE*>(file)); }
-u64 FilePosition(FileHandle* file) { return file ? (u64)ftell(reinterpret_cast<FILE*>(file)) : 0; }
+u64 FilePosition(FileHandle* file) {
+    if (!file) return 0;
+    long pos = ftell(reinterpret_cast<FILE*>(file));
+    return pos > 0 ? (u64)pos : 0;
+}
 bool FileSeek(FileHandle* file, s64 offset, FileSeekOrigin origin) {
     if (!file) return false;
     int whence = SEEK_SET;
@@ -71,7 +75,10 @@ u64 FileWriteFormatted(FileHandle* file, const char* fmt, ...) {
 u64 FileLength(FileHandle* file) {
     if (!file) return 0;
     FILE* f = reinterpret_cast<FILE*>(file);
-    long cur = ftell(f); fseek(f, 0, SEEK_END); long end = ftell(f); fseek(f, cur, SEEK_SET);
+    long cur = ftell(f);
+    if (cur < 0 || fseek(f, 0, SEEK_END) != 0) return 0;
+    long end = ftell(f);
+    fseek(f, cur, SEEK_SET);
     return end > 0 ? (u64)end : 0;
 }
 

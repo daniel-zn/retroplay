@@ -174,9 +174,11 @@ static bool environ_cb(unsigned cmd, void *data) {
     case RETRO_ENVIRONMENT_GET_INPUT_BITMASKS:
         return true;
     case RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY:
+        if (!data) return false;
         *(const char **)data = h->systemDir.c_str();
         return true;
     case RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY:
+        if (!data) return false;
         *(const char **)data = h->saveDir.c_str();
         return true;
     case RETRO_ENVIRONMENT_GET_CORE_OPTIONS_VERSION:

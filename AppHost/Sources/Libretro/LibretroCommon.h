@@ -6,6 +6,7 @@
 #include "libretro.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <map>
@@ -48,9 +49,13 @@ inline int16_t inputState(uint32_t joypad, int16_t stickX, int16_t stickY,
     return 0;
 }
 
-/// RetroPlay's stick (±1, Y up) as libretro analog (±0x7fff, Y down).
-inline int16_t analogX(float x) { return (int16_t)(std::clamp(x, -1.0f, 1.0f) * 32767.0f); }
-inline int16_t analogY(float y) { return (int16_t)(-std::clamp(y, -1.0f, 1.0f) * 32767.0f); }
+/// RetroPlay's stick (±1, Y up) as libretro analog (±0x7fff, Y down). Non-finite input becomes 0.
+inline int16_t analogX(float x) {
+    return std::isfinite(x) ? (int16_t)(std::clamp(x, -1.0f, 1.0f) * 32767.0f) : 0;
+}
+inline int16_t analogY(float y) {
+    return std::isfinite(y) ? (int16_t)(-std::clamp(y, -1.0f, 1.0f) * 32767.0f) : 0;
+}
 
 /// One core frame as RGBA8. 5- and 6-bit channels are widened by repeating their top bits.
 inline void convertFrame(std::vector<uint8_t> &rgba, const void *data, int w, int h, size_t pitch,
@@ -77,9 +82,9 @@ inline void convertFrame(std::vector<uint8_t> &rgba, const void *data, int w, in
                 vst4q_u8(dst, out);
             }
 #endif
-            const uint32_t *row32 = (const uint32_t *)row;
             for (; x < w; x++, dst += 4) {
-                const uint32_t px = row32[x];
+                uint32_t px = 0;
+                memcpy(&px, row + (size_t)x * 4, sizeof(px));
                 dst[0] = (uint8_t)((px >> 16) & 0xff);
                 dst[1] = (uint8_t)((px >> 8) & 0xff);
                 dst[2] = (uint8_t)(px & 0xff);
@@ -96,11 +101,11 @@ inline void convertFrame(std::vector<uint8_t> &rgba, const void *data, int w, in
 #endif
         for (int y = 0; y < h; y++) {
             uint8_t *dst = rgba.data() + (size_t)y * (size_t)w * 4;
-            const uint16_t *row16 = (const uint16_t *)(src + (size_t)y * pitch);
+            const uint8_t *row = src + (size_t)y * pitch;
             int x = 0;
 #if defined(__ARM_NEON) || defined(__aarch64__)
             for (; x + 8 <= w; x += 8, dst += 32) {
-                const uint16x8_t v = vld1q_u16(row16 + x);
+                const uint16x8_t v = vreinterpretq_u16_u8(vld1q_u8(row + (size_t)x * 2));
                 const uint8x8_t r5 = vmovn_u16(vshrq_n_u16(v, 11));
                 const uint8x8_t g6 = vand_u8(vmovn_u16(vshrq_n_u16(v, 5)), mask6);
                 const uint8x8_t b5 = vand_u8(vmovn_u16(v), mask5);
@@ -113,7 +118,8 @@ inline void convertFrame(std::vector<uint8_t> &rgba, const void *data, int w, in
             }
 #endif
             for (; x < w; x++, dst += 4) {
-                const uint16_t px = row16[x];
+                uint16_t px = 0;
+                memcpy(&px, row + (size_t)x * 2, sizeof(px));
                 const uint8_t r = (px >> 11) & 0x1f;
                 const uint8_t g = (px >> 5) & 0x3f;
                 const uint8_t b = px & 0x1f;
@@ -132,11 +138,11 @@ inline void convertFrame(std::vector<uint8_t> &rgba, const void *data, int w, in
 #endif
         for (int y = 0; y < h; y++) {
             uint8_t *dst = rgba.data() + (size_t)y * (size_t)w * 4;
-            const uint16_t *row16 = (const uint16_t *)(src + (size_t)y * pitch);
+            const uint8_t *row = src + (size_t)y * pitch;
             int x = 0;
 #if defined(__ARM_NEON) || defined(__aarch64__)
             for (; x + 8 <= w; x += 8, dst += 32) {
-                const uint16x8_t v = vld1q_u16(row16 + x);
+                const uint16x8_t v = vreinterpretq_u16_u8(vld1q_u8(row + (size_t)x * 2));
                 const uint8x8_t r5 = vand_u8(vmovn_u16(vshrq_n_u16(v, 10)), mask5);
                 const uint8x8_t g5 = vand_u8(vmovn_u16(vshrq_n_u16(v, 5)), mask5);
                 const uint8x8_t b5 = vand_u8(vmovn_u16(v), mask5);
@@ -149,7 +155,8 @@ inline void convertFrame(std::vector<uint8_t> &rgba, const void *data, int w, in
             }
 #endif
             for (; x < w; x++, dst += 4) {
-                const uint16_t px = row16[x];
+                uint16_t px = 0;
+                memcpy(&px, row + (size_t)x * 2, sizeof(px));
                 const uint8_t r = (px >> 10) & 0x1f;
                 const uint8_t g = (px >> 5) & 0x1f;
                 const uint8_t b = px & 0x1f;

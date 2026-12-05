@@ -37,9 +37,11 @@
 #include "Common/GPU/thin3d.h"
 #include "Common/System/Display.h"
 #include "Common/File/FileUtil.h"
+#include "Common/File/VFS/VFS.h"
 #include "Core/ELF/ParamSFO.h"
 #include "GPU/Vulkan/GPU_Vulkan.h"
 #include <atomic>
+#include <cmath>
 #include <memory>
 
 namespace {
@@ -251,6 +253,7 @@ void shutDownGame(BridgeState *bridge) {
     if (bridge->inited) {
         PSP_Shutdown(true);
         NativeShutdown();
+        g_VFS.Clear();
         bridge->inited = false;
     }
     if (bridge->graphics) {
@@ -419,6 +422,8 @@ bool rp_ppsspp_load(void *bridgePtr, const char *gamePath, char *errorOut, size_
     CommandLineOptions cmd{};
     const std::string ppgeAssets = retroPlayBundledPPSSPPAssetsDirectory();
     const char *externalDir = ppgeAssets.empty() ? bridge->saveDir.c_str() : ppgeAssets.c_str();
+    // Keep g_VFS from accumulating duplicate DirectoryReader registrations across loads (invariant D7).
+    g_VFS.Clear();
     NativeInit(2, argv, cmd, bridge->saveDir.c_str(), externalDir, bridge->cacheDir.c_str());
     startGraphics(bridge);
     applyRetroPlayHostConfig(bridge);
@@ -449,10 +454,16 @@ bool rp_ppsspp_load(void *bridgePtr, const char *gamePath, char *errorOut, size_
     // turn them off again.
     param.loadGameConfigs = false;
 
+    // Start from a clean PARAM.SFO so a previous failed boot cannot leak values (invariant D6).
+    g_paramSFO.Clear();
+    g_paramSFORaw.Clear();
     std::string error;
     BootState state = PSP_Init(param, &error);
     if (state != BootState::Complete) {
+        g_paramSFO.Clear();
+        g_paramSFORaw.Clear();
         NativeShutdown();
+        g_VFS.Clear();
         if (bridge->graphics) {
             bridge->graphics->ShutdownAPI();
             bridge->graphics.reset();
@@ -496,7 +507,9 @@ void rp_ppsspp_set_buttons(void *bridgePtr, uint32_t ctrlBits) {
 void rp_ppsspp_set_analog(void *bridgePtr, float x, float y) {
     auto *bridge = asBridge(bridgePtr);
     if (!bridge || !bridge->inited) return;
-    __CtrlSetAnalogXY(CTRL_STICK_LEFT, std::clamp(x, -1.0f, 1.0f), std::clamp(y, -1.0f, 1.0f));
+    const float cx = std::isfinite(x) ? std::clamp(x, -1.0f, 1.0f) : 0.0f;
+    const float cy = std::isfinite(y) ? std::clamp(y, -1.0f, 1.0f) : 0.0f;
+    __CtrlSetAnalogXY(CTRL_STICK_LEFT, cx, cy);
 }
 
 int rp_ppsspp_read_audio(void *bridgePtr, int16_t *out, int maxFrames) {
@@ -627,20 +640,22 @@ bool saveState(BridgeState *bridge, const char *path, char *errorOut, size_t err
 
     // Prefer the same queued path as EmuScreen (Save + Process) so screenshot/side
     // effects stay consistent; fall back to SaveToRam if the file op fails.
+    // Shared ownership so a deferred SaveState callback never dereferences dead stack memory.
     struct Result {
         bool done = false;
         bool ok = false;
         std::string message;
-    } result;
+    };
+    auto result = std::make_shared<Result>();
 
     SaveState::Save(Path(std::string(path)), -1,
-        [&result](SaveState::Status status, std::string_view message, std::string_view) {
-            result.ok = (status != SaveState::Status::FAILURE);
-            result.message = std::string(message);
-            result.done = true;
+        [result](SaveState::Status status, std::string_view message, std::string_view) {
+            result->ok = (status != SaveState::Status::FAILURE);
+            result->message = std::string(message);
+            result->done = true;
         });
     SaveState::Process();
-    if (result.done && result.ok) {
+    if (result->done && result->ok) {
         __DisplaySetWasPaused();
         return true;
     }
@@ -650,7 +665,7 @@ bool saveState(BridgeState *bridge, const char *path, char *errorOut, size_t err
     auto err = SaveState::SaveToRam(data);
     if (err != CChunkFileReader::ERROR_NONE || data.empty()) {
         setError(errorOut, errorOutLen,
-                 result.message.empty() ? "SaveState::SaveToRam failed" : result.message.c_str());
+                 result->message.empty() ? "SaveState::SaveToRam failed" : result->message.c_str());
         return false;
     }
     std::ofstream out(path, std::ios::binary | std::ios::trunc);
@@ -702,17 +717,19 @@ bool loadState(BridgeState *bridge, const char *path, char *errorOut, size_t err
         bool done = false;
         bool ok = false;
         std::string message;
-    } result;
+    };
+    auto result = std::make_shared<Result>();
 
     SaveState::Load(Path(std::string(path)), -1,
-        [&result](SaveState::Status status, std::string_view message, std::string_view) {
-            result.ok = (status != SaveState::Status::FAILURE);
-            result.message = std::string(message);
-            result.done = true;
+        [result](SaveState::Status status, std::string_view message, std::string_view) {
+            result->ok = (status != SaveState::Status::FAILURE);
+            result->message = std::string(message);
+            result->done = true;
         });
     SaveState::Process();
-    if (result.done && result.ok) {
-        if (coreState == CORE_NEXTFRAME || coreState == CORE_POWERDOWN) {
+    if (result->done && result->ok) {
+        if (coreState == CORE_NEXTFRAME || coreState == CORE_POWERDOWN ||
+            coreState == CORE_RUNTIME_ERROR || coreState == CORE_STEPPING_CPU) {
             coreState = CORE_RUNNING_CPU;
         }
         bridge->hadRuntimeError = false;
@@ -722,7 +739,7 @@ bool loadState(BridgeState *bridge, const char *path, char *errorOut, size_t err
 
     std::ifstream in(path, std::ios::binary | std::ios::ate);
     if (!in) {
-        return fail(result.message.empty() ? "save state file missing" : result.message);
+        return fail(result->message.empty() ? "save state file missing" : result->message);
     }
     const auto sz = in.tellg();
     if (sz <= 0) {
@@ -741,7 +758,8 @@ bool loadState(BridgeState *bridge, const char *path, char *errorOut, size_t err
     }
     // The queued load may have failed first and asked for a restart; this one worked.
     SaveState::PollRestartNeeded();
-    if (coreState == CORE_NEXTFRAME || coreState == CORE_POWERDOWN) {
+    if (coreState == CORE_NEXTFRAME || coreState == CORE_POWERDOWN ||
+        coreState == CORE_RUNTIME_ERROR || coreState == CORE_STEPPING_CPU) {
         coreState = CORE_RUNNING_CPU;
     }
     bridge->hadRuntimeError = false;

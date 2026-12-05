@@ -94,7 +94,7 @@ public final class MGBANativeDriver: NativeEmulatorDriver {
     }
 
     public func readAudio(into buffer: UnsafeMutablePointer<Int16>, maxFrames: Int) -> Int {
-        guard let core, let audio = core.pointee.getAudioBuffer(core) else { return 0 }
+        guard maxFrames > 0, let core, let audio = core.pointee.getAudioBuffer(core) else { return 0 }
         return Int(mAudioBufferRead(audio, buffer, maxFrames))
     }
 
