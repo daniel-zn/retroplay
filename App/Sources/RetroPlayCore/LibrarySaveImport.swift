@@ -1107,6 +1107,8 @@ public enum FreshBoot {
     }
 
     /// True while the game should boot without resuming at all.
+    /// Checks `resolvedEntries` (including a finished `quick.pending.state` left by a crash
+    /// mid-rotation) so a save completed after the import is never ignored on the next launch.
     public static func isPending(
         _ gameID: UUID,
         system: SystemID,
@@ -1114,8 +1116,8 @@ public enum FreshBoot {
         fileManager: FileManager = .default
     ) -> Bool {
         guard let imported = importDate(gameID, paths: paths) else { return false }
-        let committed = SaveStateStore.entries(system: system, gameID: gameID, paths: paths, fileManager: fileManager)
-        return !committed.contains { ($0.modifiedAt ?? .distantPast) > imported }
+        let saves = SaveStateStore.resolvedEntries(system: system, gameID: gameID, paths: paths, fileManager: fileManager)
+        return !saves.contains { ($0.modifiedAt ?? .distantPast) > imported }
     }
 
     /// The marker's bytes, to put back with `restore` if an import that replaced it fails.
