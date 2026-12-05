@@ -914,7 +914,9 @@ public struct LibrarySaveImporter: Sendable {
                     )
                 } else {
                     // The game's save with only these regions changed (or a blank one).
-                    let existing = exists ? try? Data(contentsOf: plan.destinationURL) : nil
+                    // A read failure on an existing combined save must fail the import rather than
+                    // silently falling back to blank and wiping untouched regions (invariant F15).
+                    let existing = exists ? try Data(contentsOf: plan.destinationURL) : nil
                     let merged = N64CombinedSave.merge(item.n64Parts, into: existing)
                     let staged = fileManager.temporaryDirectory
                         .appendingPathComponent("rp-n64-\(UUID().uuidString)", isDirectory: true)

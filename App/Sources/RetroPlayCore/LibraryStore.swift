@@ -43,6 +43,8 @@ public final class LibraryStore: ObservableObject {
     @Published public private(set) var libraryLoadFailureMessage: String?
     /// Files currently being copied in by `importInBackground`.
     @Published public private(set) var importsInProgress = 0
+    /// Background import calls currently active (covers cue/picture reads as well as copies, invariant L3).
+    @Published public private(set) var importActivityCount = 0
     /// What those copies are doing, one by one.
     public let imports = GameImports()
     /// Rows whose ROM is no longer in Documents/Games (removed via Files). Saves are kept.
@@ -269,6 +271,8 @@ public final class LibraryStore: ObservableObject {
     /// only a failed library save rolls the batch back. Batches run one after another, so a pick
     /// made while an earlier import is still copying is checked against that import's files.
     public func importInBackground(from urls: [URL]) async throws -> LibraryImportSummary {
+        importActivityCount += 1
+        defer { importActivityCount -= 1 }
         let pictures = urls.filter(CustomCovers.isImage)
         var summary = try await importGamesInBackground(from: urls.filter { !CustomCovers.isImage($0) })
         let images = await Task.detached(priority: .userInitiated) { Self.readPictures(pictures) }.value
@@ -447,10 +451,13 @@ public final class LibraryStore: ObservableObject {
                 let folder = Self.uniqueFileName(for: base, takenBaseNames: taken)
                 taken.insert(GameArtifactCleanup.baseName(of: folder))
                 reservedFileNames.insert(folder)
+                // Name the sheet after its unique folder so its leaf base name never collides
+                // with another game's save/cleanup base name (invariant F11).
+                let sheetName = "\(folder).\(ext)"
                 plan.jobs.append(ImportJob(
                     source: url,
                     originalName: originalName,
-                    destinationName: "\(folder)/\(originalName)",
+                    destinationName: "\(folder)/\(sheetName)",
                     fileExtension: ext,
                     companions: tracks.picked,
                     expectedCompanions: tracks.expected
@@ -492,7 +499,13 @@ public final class LibraryStore: ObservableObject {
     /// Base names (case-folded, no extension) already used by a row, a reservation, or a file in
     /// Games/. Saves and states are keyed by base name, so two games must never share one.
     private func takenBaseNames() -> Set<String> {
-        var taken = Set(games.map { GameArtifactCleanup.baseName(of: $0.relativePath) })
+        var taken = Set<String>()
+        for game in games {
+            taken.insert(GameArtifactCleanup.baseName(of: game.relativePath))
+            if let topFolder = game.relativePath.split(separator: "/").first, game.relativePath.contains("/") {
+                taken.insert(GameArtifactCleanup.baseName(of: String(topFolder)))
+            }
+        }
         for name in reservedFileNames {
             taken.insert(GameArtifactCleanup.baseName(of: name))
         }
@@ -637,7 +650,7 @@ public final class LibraryStore: ObservableObject {
             .appendingPathComponent(".importing-\(UUID().uuidString)", isDirectory: true)
         do {
             try fileManager.createDirectory(at: temporary, withIntermediateDirectories: true)
-            try fileManager.copyItem(at: sheet, to: temporary.appendingPathComponent(job.originalName))
+            try fileManager.copyItem(at: sheet, to: temporary.appendingPathComponent(destination.lastPathComponent))
             let sizes = job.companions.map { track -> Int64? in
                 let accessed = track.startAccessingSecurityScopedResource()
                 defer { if accessed { track.stopAccessingSecurityScopedResource() } }
@@ -822,6 +835,10 @@ public final class LibraryStore: ObservableObject {
         isScanningGamesFolder = true
         defer { isScanningGamesFolder = false }
 
+        if importActivityCount == 0, importsInProgress == 0, reservedFileNames.isEmpty {
+            removePartialCopies()
+        }
+
         // The disk reads run off the main thread; only the bookkeeping comes back to it.
         let folder = gamesDirectoryURL
         let files = games.map { ($0.id, absoluteURL(for: $0).path) }
@@ -848,8 +865,10 @@ public final class LibraryStore: ObservableObject {
             }
         }
         applyFolderCovers(scan.images)
-        if scan.missing != missingGameIDs {
-            missingGameIDs = scan.missing
+        let liveIDs = Set(games.map(\.id))
+        let updatedMissing = scan.missing.intersection(liveIDs)
+        if updatedMissing != missingGameIDs {
+            missingGameIDs = updatedMissing
         }
     }
 
@@ -912,7 +931,13 @@ public final class LibraryStore: ObservableObject {
     private func newGamesFolderFiles(_ scan: GamesFolderScan) -> [ImportJob] {
         let visible = scan.names, cueTracks = scan.cueTracks
         let known = Set(games.map { $0.relativePath.lowercased() })
-        var taken = Set(games.map { GameArtifactCleanup.baseName(of: $0.relativePath) })
+        var taken = Set<String>()
+        for game in games {
+            taken.insert(GameArtifactCleanup.baseName(of: game.relativePath))
+            if let topFolder = game.relativePath.split(separator: "/").first, game.relativePath.contains("/") {
+                taken.insert(GameArtifactCleanup.baseName(of: String(topFolder)))
+            }
+        }
         for name in reservedFileNames {
             taken.insert(GameArtifactCleanup.baseName(of: name))
         }

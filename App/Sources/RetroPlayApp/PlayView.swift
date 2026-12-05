@@ -24,6 +24,7 @@ enum PlaySettingsKey {
 public struct PlayView: View {
     let game: LibraryGame
     let romURL: URL
+    let libraryGames: [LibraryGame]
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
@@ -103,9 +104,10 @@ public struct PlayView: View {
         let plan: SaveGameImportPlan
     }
 
-    public init(game: LibraryGame, romURL: URL) {
+    public init(game: LibraryGame, romURL: URL, libraryGames: [LibraryGame] = []) {
         self.game = game
         self.romURL = romURL
+        self.libraryGames = libraryGames
         _input = State(initialValue: PadInputModel(system: game.systemID))
         // PSP's 16:9 screen would shrink too far between the columns, so it fills by default.
         _landscapeFill = AppStorage(
@@ -257,8 +259,8 @@ public struct PlayView: View {
             if open {
                 input.releaseAll()
                 core?.pause()
-                inGameSaveDate = InGameSave.lastSaved(for: game, paths: SavePaths())
-            } else if scenePhase == .active {
+                inGameSaveDate = InGameSave.lastSaved(for: game, in: libraryGames, paths: SavePaths())
+            } else if scenePhase == .active, !leaving, !busy, !importingSave {
                 core?.resume()
             }
         }
@@ -869,8 +871,10 @@ public struct PlayView: View {
     private func reboot(autoResume: Bool) async {
         sessionToken = sessionToken.bumped()
         casting.attach(video: nil)
-        core?.stop()
+        let oldCore = core
         core = nil
+        await oldCore?.stopAndWait()
+        guard !didLeave else { return }
         autoResumePending = false
         input.releaseAll()
         fastForward = false
@@ -887,7 +891,8 @@ public struct PlayView: View {
         case .failure(let error):
             saveImportMessage = error.localizedDescription
         case .success(let urls):
-            guard let picked = urls.first, !importingSave else { return }
+            guard let picked = urls.first, !importingSave, !didLeave else { return }
+            core?.pause()
             // Logged (access, alias, readable); an alias is read where it points. The access
             // stays until the import has finished or failed.
             let access = SecurityScopedAccess([picked])
@@ -902,6 +907,10 @@ public struct PlayView: View {
                     Result { try importer.planImport(from: url, for: game) }
                 }.value
                 importingSave = false
+                guard !didLeave else {
+                    access.stop()
+                    return
+                }
                 switch planned {
                 case .success(let plan):
                     let pending = PendingSaveImport(url: url, access: access, plan: plan)
@@ -1005,7 +1014,11 @@ public struct PlayView: View {
         guard !didLeave else { return }
         didLeave = true
         leaving = true
+        core?.pause()
         loadCoordinator.cancel()
+        cancelPendingImport()
+        let task = BackgroundTask(name: "RetroPlay.QuitSave")
+        defer { task.end() }
         let idle = await BatterySaveReload.waitForSaveIdle(isSaveBusy: { busy })
         if autoSave, LeavePlayPolicy.shouldAutoSaveAfterWaiting(saveStillBusy: !idle),
            // Before the N64 resume lands the core shows the intro; saving would replace slot 0.
@@ -1025,11 +1038,15 @@ public struct PlayView: View {
             }
         }
         sessionToken = sessionToken.bumped()
+        let running = core
+        core = nil
         shutdown()
+        await running?.stopAndWait()
         dismiss()
     }
 
     private func shutdown() {
+        cancelPendingImport()
         controllers.stop()
         input.releaseAll()
         input.onChange = nil
@@ -1042,7 +1059,7 @@ public struct PlayView: View {
         guard let core else { return }
         switch newPhase {
         case .active:
-            if !menuOpen { core.resume() }
+            if !menuOpen, !leaving, !busy, !importingSave { core.resume() }
         case .inactive:
             // Control Center, a call banner: pause only; the player is usually coming back.
             input.releaseAll()
@@ -1152,7 +1169,7 @@ public struct PlayView: View {
         instance.setAudio(enabled: soundOn, respectSilentSwitch: respectSilentSwitch)
         instance.start()
         if autoResume, !resumeBeforeStart {
-            await waitForFirstFrame(instance, timeout: .seconds(15))
+            await waitForFirstFrame(instance, token: token, timeout: .seconds(15))
             guard token.isCurrent(live: sessionToken), !didLeave else { return }
             resumeStatus = await AutoResumeLoader.apply(
                 core: instance,
@@ -1193,9 +1210,16 @@ public struct PlayView: View {
 
     /// The save is loaded as soon as the core has drawn: looked at about once a frame (a frame
     /// count read under a lock), not every 50 ms, which held each resume up by 25 ms on average.
-    private func waitForFirstFrame(_ instance: any EmulatorCore, timeout: Duration) async {
+    private func waitForFirstFrame(
+        _ instance: any EmulatorCore,
+        token: PlaySessionToken,
+        timeout: Duration
+    ) async {
         let started = ContinuousClock.now
-        while instance.video.frameCount == 0, ContinuousClock.now - started < timeout, !didLeave {
+        while instance.video.frameCount == 0,
+              ContinuousClock.now - started < timeout,
+              !didLeave,
+              token.isCurrent(live: sessionToken) {
             try? await Task.sleep(for: .milliseconds(8))
         }
     }
@@ -1204,13 +1228,17 @@ public struct PlayView: View {
     /// crashing. Say so instead of leaving a silently frozen screen.
     private func watchForRuntimeError(_ instance: any EmulatorCore) {
         Task { @MainActor in
+            var reported = false
             while core === instance, !didLeave {
                 try? await Task.sleep(for: .milliseconds(500))
                 guard core === instance else { return }
-                if await instance.hadRuntimeError() {
+                let errored = await instance.hadRuntimeError()
+                if errored && !reported {
+                    reported = true
                     alertMessage = "PPSSPP hit an unrecoverable error. Load a save state, or quit and reopen the game."
                     NSLog("RP_PPSSPP runtime error game=%@", game.id.uuidString)
-                    return
+                } else if !errored {
+                    reported = false
                 }
             }
         }

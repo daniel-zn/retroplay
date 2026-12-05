@@ -40,8 +40,9 @@ final class ImportBackgroundTime {
     private var watch: AnyCancellable?
 
     init(_ store: LibraryStore) {
-        watch = store.$importsInProgress
-            .map { $0 > 0 }
+        watch = store.$importActivityCount
+            .combineLatest(store.$importsInProgress)
+            .map { $0 > 0 || $1 > 0 }
             .removeDuplicates()
             .sink { [weak self, weak store] running in
                 // The store publishes on the main actor.
