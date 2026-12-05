@@ -108,15 +108,76 @@ public struct ROMImporter: Sendable {
     /// Falls back to the bare file name when cleaning would leave nothing.
     public static func displayName(fromFileName fileName: String) -> String {
         let base = (fileName as NSString).deletingPathExtension
+        if !base.isEmpty, !TitleCleanup.mayChange(base) { return base }
         var name = base.replacingOccurrences(of: "_", with: " ")
-        name = name.replacingOccurrences(of: #"\s*[\(\[][^\)\]]*[\)\]]"#, with: "", options: .regularExpression)
-        name = name.replacingOccurrences(of: #"(?i)\b[A-Z]{4}[-_ ]?\d{5}\b"#, with: "", options: .regularExpression)
-        name = name.replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
-            .trimmingCharacters(in: CharacterSet(charactersIn: " -"))
-        if let match = name.firstMatch(of: /^(.+?), (The|A|An)(\s+-\s+.*|:.*)?$/) {
+        // Each pattern runs only on a name it can change: the library cleans every row's name
+        // at launch, and running all four on 2,000 names took ~90 ms of the main thread.
+        if name.contains(where: { $0 == "(" || $0 == "[" }) {
+            name = TitleCleanup.bracketed.replace(name, with: "")
+        }
+        if TitleCleanup.hasDigitRun(name, 5) {
+            name = TitleCleanup.productID.replace(name, with: "")
+        }
+        if name.contains("  ") || name.contains(where: { $0.isWhitespace && $0 != " " }) {
+            name = TitleCleanup.whitespace.replace(name, with: " ")
+        }
+        name = name.trimmingCharacters(in: CharacterSet(charactersIn: " -"))
+        if name.contains(", "), let match = name.firstMatch(of: /^(.+?), (The|A|An)(\s+-\s+.*|:.*)?$/) {
             name = "\(match.2) \(match.1)\(match.3 ?? "")"
         }
         if !name.isEmpty { return name }
         return base.isEmpty ? fileName : base
+    }
+}
+
+/// `displayName(fromFileName:)`'s patterns, compiled once.
+private enum TitleCleanup {
+    static let bracketed = try! NSRegularExpression(pattern: #"\s*[\(\[][^\)\]]*[\)\]]"#)
+    static let productID = try! NSRegularExpression(pattern: #"(?i)\b[A-Z]{4}[-_ ]?\d{5}\b"#)
+    static let whitespace = try! NSRegularExpression(pattern: #"\s+"#)
+
+    /// Whether any step below could change `base`: one pass over its characters, so a clean
+    /// name (most of them) skips the rest.
+    static func mayChange(_ base: String) -> Bool {
+        let scalars = base.unicodeScalars
+        if let first = scalars.first, let last = scalars.last,
+           first == " " || first == "-" || last == " " || last == "-" {
+            return true
+        }
+        var digits = 0
+        var previousSpace = false
+        for scalar in scalars {
+            switch scalar {
+            case "_", "(", "[", ",":
+                return true
+            case " ":
+                if previousSpace { return true }
+                previousSpace = true
+                digits = 0
+                continue
+            default:
+                if scalar.properties.isWhitespace { return true }
+            }
+            previousSpace = false
+            digits = scalar.properties.numericType != nil ? digits + 1 : 0
+            if digits >= 5 { return true }
+        }
+        return false
+    }
+
+    /// Whether `text` has `length` digits in a row (a product ID has five).
+    static func hasDigitRun(_ text: String, _ length: Int) -> Bool {
+        var run = 0
+        for character in text {
+            run = character.isNumber ? run + 1 : 0
+            if run >= length { return true }
+        }
+        return false
+    }
+}
+
+private extension NSRegularExpression {
+    func replace(_ text: String, with template: String) -> String {
+        stringByReplacingMatches(in: text, range: NSRange(text.startIndex..., in: text), withTemplate: template)
     }
 }
