@@ -43,7 +43,7 @@ struct PlayMenuView: View {
     @Environment(ControllerNavigator.self) private var navigator
 
     /// Everything the controller cursor can land on, top to bottom.
-    private enum MenuItem: Hashable {
+    fileprivate enum MenuItem: Hashable {
         case resume, save, saves, saveEntry(Int), reset, importSave
         case options, haptics, smooth, resolution, touchWithController, fill, quit
     }
@@ -72,6 +72,7 @@ struct PlayMenuView: View {
         // (the screen inside its safe area): it scrolls only once Saves and Options open past
         // that, as iOS's own floating menus do. The controller cursor and an opened section
         // are scrolled into view.
+        GlassEffectContainer {
         ScrollViewReader { proxy in
             ScrollView {
                 content
@@ -82,7 +83,7 @@ struct PlayMenuView: View {
             .frame(maxHeight: contentHeight > 0 ? contentHeight : .infinity)
             .frame(maxWidth: 360)
             .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
-            .menuCardGlass()
+            .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 28, style: .continuous))
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("playMenu")
             .onChange(of: focus) { _, item in
@@ -95,6 +96,7 @@ struct PlayMenuView: View {
             .onChange(of: showOptions) { _, open in
                 if open { reveal(.options, proxy) }
             }
+        }
         }
         // Past AX1 the menu no longer fits a phone-width card even stacked.
         .dynamicTypeSize(...DynamicTypeSize.accessibility1)
@@ -134,8 +136,7 @@ struct PlayMenuView: View {
             }
             .buttonStyle(.glassProminent)
             .controlSize(.large)
-            .controllerFocusRing(focus == .resume, cornerRadius: 22)
-            .id(MenuItem.resume)
+            .menuFocus(.resume, current: focus, cornerRadius: 22)
 
             // Quick actions: icon only.
             HStack(spacing: 14) {
@@ -145,8 +146,7 @@ struct PlayMenuView: View {
                     action: onSave
                 )
                 .disabled(!supportsSaveState || busy)
-                .controllerFocusRing(focus == .save, cornerRadius: MenuIconButton.size / 2)
-                .id(MenuItem.save)
+                .menuFocus(.save, current: focus, cornerRadius: MenuIconButton.size / 2)
                 AirPlayRoutePicker()
                     .frame(width: MenuIconButton.size, height: MenuIconButton.size)
                     .menuGlass(Circle())
@@ -165,24 +165,19 @@ struct PlayMenuView: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     Toggle("Haptics", isOn: $haptics)
-                        .controllerFocusRing(focus == .haptics, cornerRadius: 6)
-                        .id(MenuItem.haptics)
+                        .menuFocus(.haptics, current: focus, cornerRadius: 6)
                     Toggle("Smooth Screen", isOn: $smoothScreen)
-                        .controllerFocusRing(focus == .smooth, cornerRadius: 6)
-                        .id(MenuItem.smooth)
+                        .menuFocus(.smooth, current: focus, cornerRadius: 6)
                     if let pspResolution {
                         resolutionPicker(pspResolution)
-                            .controllerFocusRing(focus == .resolution, cornerRadius: 6)
-                            .id(MenuItem.resolution)
+                            .menuFocus(.resolution, current: focus, cornerRadius: 6)
                     }
                     if hasController {
                         Toggle("Touch Controls with Controller", isOn: $touchWithController)
-                            .controllerFocusRing(focus == .touchWithController, cornerRadius: 6)
-                            .id(MenuItem.touchWithController)
+                            .menuFocus(.touchWithController, current: focus, cornerRadius: 6)
                     }
                     Toggle("Fill Screen in Landscape", isOn: $landscapeFill)
-                        .controllerFocusRing(focus == .fill, cornerRadius: 6)
-                        .id(MenuItem.fill)
+                        .menuFocus(.fill, current: focus, cornerRadius: 6)
                 }
                 .padding(.top, 8)
                 // Inside the group: it clips its rows to its own width, and a switch draws a
@@ -191,8 +186,7 @@ struct PlayMenuView: View {
             } label: {
                 Label("Options", systemImage: "slider.horizontal.3")
                     .foregroundStyle(.white)
-                    .controllerFocusRing(focus == .options, cornerRadius: 6)
-                    .id(MenuItem.options)
+                    .menuFocus(.options, current: focus, cornerRadius: 6)
                     .padding(.leading, 4)
             }
             .font(RetroPlayFont.headline)
@@ -215,8 +209,7 @@ struct PlayMenuView: View {
                 .buttonStyle(MenuTileButtonStyle(foreground: .red))
                 .disabled(busy)
                 .frame(minHeight: MenuTileButtonStyle.height)
-                .controllerFocusRing(focus == .quit)
-                .id(MenuItem.quit)
+                .menuFocus(.quit, current: focus)
             }
         }
         .disabled(leaving)
@@ -233,16 +226,17 @@ struct PlayMenuView: View {
 }
 
 extension View {
-    /// The pause menu card: Liquid Glass.
-    func menuCardGlass() -> some View {
-        GlassEffectContainer {
-            glassEffect(.regular, in: RoundedRectangle(cornerRadius: 28, style: .continuous))
-        }
-    }
-
     /// A pause-menu button's surface: interactive Liquid Glass, optionally tinted.
     func menuGlass<S: Shape>(_ shape: S, tint: Color? = nil) -> some View {
         glassEffect(.regular.tint(tint).interactive(), in: shape)
+    }
+
+    fileprivate func menuFocus(
+        _ item: PlayMenuView.MenuItem,
+        current: PlayMenuView.MenuItem?,
+        cornerRadius: CGFloat = 14
+    ) -> some View {
+        controllerFocusRing(current == item, cornerRadius: cornerRadius).id(item)
     }
 }
 
@@ -316,7 +310,17 @@ extension PlayMenuView {
         DisclosureGroup(isExpanded: $showSaves) {
             VStack(spacing: 8) {
                 if let inGameSaveDate {
-                    InGameSaveRow(date: inGameSaveDate)
+                    SaveMenuRow(
+                        symbol: "memorychip",
+                        title: PlaySavesMenuContent.inGameTitle,
+                        date: inGameSaveDate == .distantPast ? nil : inGameSaveDate,
+                        showChevron: false
+                    )
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .accessibilityIdentifier("pauseMenu.inGameSave")
                 }
                 if saveEntries.isEmpty, inGameSaveDate == nil {
                     Text(PlaySavesMenuContent.emptyTitle)
@@ -328,12 +332,17 @@ extension PlayMenuView {
                         Button {
                             onLoadCommand(.loadEntry(entry))
                         } label: {
-                            SaveRowLabel(entry: entry)
+                            SaveMenuRow(
+                                symbol: entry.slot == 0 ? "clock.fill" : "clock.arrow.circlepath",
+                                title: PlaySavesMenuContent.name(for: entry),
+                                date: entry.modifiedAt,
+                                showChevron: true
+                            )
+                            .accessibilityHint("Loads this save")
                         }
                         .buttonStyle(SaveRowButtonStyle())
                         .disabled(!supportsSaveState || busy)
-                        .controllerFocusRing(focus == .saveEntry(index), cornerRadius: 12)
-                        .id(MenuItem.saveEntry(index))
+                        .menuFocus(.saveEntry(index), current: focus, cornerRadius: 12)
                     }
                 }
 
@@ -348,8 +357,7 @@ extension PlayMenuView {
                     }
                     .buttonStyle(MenuTileButtonStyle(foreground: .red))
                     .disabled(busy)
-                    .controllerFocusRing(focus == .reset)
-                    .id(MenuItem.reset)
+                    .menuFocus(.reset, current: focus)
                     Button(action: onImportSave) {
                         Label("Import", systemImage: "square.and.arrow.down.on.square")
                             .lineLimit(1)
@@ -359,39 +367,39 @@ extension PlayMenuView {
                     .buttonStyle(MenuTileButtonStyle())
                     .disabled(busy)
                     .accessibilityLabel(PlaySavesMenuContent.importTitle)
-                    .controllerFocusRing(focus == .importSave)
-                    .id(MenuItem.importSave)
+                    .menuFocus(.importSave, current: focus)
                 }
             }
             .padding(.top, 8)
         } label: {
             Label(PlaySavesMenuContent.title, systemImage: "tray.full")
                 .foregroundStyle(.white)
-                .controllerFocusRing(focus == .saves, cornerRadius: 6)
-                .id(MenuItem.saves)
+                .menuFocus(.saves, current: focus, cornerRadius: 6)
         }
         .font(RetroPlayFont.headline)
         .padding(.horizontal, 4)
     }
 }
 
-/// The game's own save: not a button (the game loads it when it boots), just that it's there
-/// and when it was last written.
-private struct InGameSaveRow: View {
-    let date: Date
+/// A save row (the game's own battery/SAVEDATA save or one of its save states).
+private struct SaveMenuRow: View {
+    let symbol: String
+    let title: String
+    let date: Date?
+    let showChevron: Bool
 
     var body: some View {
         HStack(spacing: 10) {
-            Image(systemName: "memorychip")
+            Image(systemName: symbol)
                 .font(.system(size: 15, weight: .semibold))
                 .frame(width: 22)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
-                Text(PlaySavesMenuContent.inGameTitle)
+                Text(title)
                     .font(RetroPlayFont.callout)
                     .lineLimit(1)
                     .minimumScaleFactor(0.6)
-                if date != .distantPast {
+                if let date {
                     Text(date, format: .dateTime.month(.abbreviated).day().hour().minute())
                         .font(RetroPlayFont.caption)
                         .foregroundStyle(.white.opacity(0.6))
@@ -400,47 +408,14 @@ private struct InGameSaveRow: View {
                 }
             }
             Spacer(minLength: 0)
-        }
-        .foregroundStyle(.white)
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-        .accessibilityElement(children: .combine)
-        .accessibilityIdentifier("pauseMenu.inGameSave")
-    }
-}
-
-/// One save state: its name and when it was made.
-private struct SaveRowLabel: View {
-    let entry: SaveStateStore.Entry
-
-    var body: some View {
-        HStack(spacing: 10) {
-            Image(systemName: entry.slot == 0 ? "clock.fill" : "clock.arrow.circlepath")
-                .font(.system(size: 15, weight: .semibold))
-                .frame(width: 22)
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(PlaySavesMenuContent.name(for: entry))
-                    .font(RetroPlayFont.callout)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.6)
-                if let date = entry.modifiedAt {
-                    Text(date, format: .dateTime.month(.abbreviated).day().hour().minute())
-                        .font(RetroPlayFont.caption)
-                        .foregroundStyle(.white.opacity(0.6))
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.6)
-                }
+            if showChevron {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.4))
+                    .accessibilityHidden(true)
             }
-            Spacer(minLength: 0)
-            Image(systemName: "chevron.right")
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(.white.opacity(0.4))
-                .accessibilityHidden(true)
         }
         .accessibilityElement(children: .combine)
-        .accessibilityHint("Loads this save")
     }
 }
 

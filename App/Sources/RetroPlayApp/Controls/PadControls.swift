@@ -75,6 +75,18 @@ extension View {
             background { ZStack { fallback() } }
         }
     }
+
+    fileprivate func padPressable(held: Bool) -> some View {
+        scaleEffect(held ? padPressScale : 1)
+            .animation(pressAnimation, value: held)
+    }
+
+    fileprivate func padButtonAccessibility(_ label: String, bits: UInt32, input: PadInputModel) -> some View {
+        accessibilityElement()
+            .accessibilityLabel(label)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { input.pulse(bits) }
+    }
 }
 
 /// Flat-sided buttons (shoulders, SELECT / START, the in-game row) share the backing's
@@ -135,13 +147,9 @@ struct PadFaceButton: View {
                     Circle().strokeBorder(stroke.opacity(held ? 1 : 0.7), lineWidth: held ? 2 : 1)
                 }
             }
-            .scaleEffect(held ? padPressScale : 1)
-            .animation(pressAnimation, value: held)
+            .padPressable(held: held)
             .padRegion("button.\(bits)", .button(bits), shape: .circle)
-            .accessibilityElement()
-            .accessibilityLabel(accessibilityName ?? title)
-            .accessibilityAddTraits(.isButton)
-            .accessibilityAction { input.pulse(bits) }
+            .padButtonAccessibility(accessibilityName ?? title, bits: bits, input: input)
     }
 }
 
@@ -189,13 +197,9 @@ struct PadShoulderButton: View {
                     shape.strokeBorder(Color.white.opacity(held ? 0.5 : 0.18), lineWidth: held ? 2 : 1)
                 }
             }
-            .scaleEffect(held ? padPressScale : 1)
-            .animation(pressAnimation, value: held)
+            .padPressable(held: held)
             .padRegion("shoulder.\(bits)", .button(bits))
-            .accessibilityElement()
-            .accessibilityLabel(title)
-            .accessibilityAddTraits(.isButton)
-            .accessibilityAction { input.pulse(bits) }
+            .padButtonAccessibility(title, bits: bits, input: input)
     }
 }
 
@@ -242,17 +246,13 @@ struct PadPillButton: View {
                     shape.strokeBorder(Color.white.opacity(held ? 0.5 : 0.2), lineWidth: 1)
                 }
             }
-            .scaleEffect(held ? padPressScale : 1)
-            .animation(pressAnimation, value: held)
+            .padPressable(held: held)
             // Pills are small; give them a finger-sized hit area (the full-size pill's height).
             .padding(.vertical, 8 * scale + 13 * (scale - drawn))
             .padding(.horizontal, 6 * scale)
             .contentShape(Rectangle())
             .padRegion("pill.\(bits)", .button(bits))
-            .accessibilityElement()
-            .accessibilityLabel(title)
-            .accessibilityAddTraits(.isButton)
-            .accessibilityAction { input.pulse(bits) }
+            .padButtonAccessibility(title, bits: bits, input: input)
     }
 }
 
@@ -265,7 +265,6 @@ struct PadDPad: View {
     let left: UInt32
     let right: UInt32
     var fill: Color
-    var heldFill: Color
     var ink: Color = Color.white.opacity(0.78)
 
     var body: some View {
@@ -383,15 +382,9 @@ struct PadStick: View {
         let stick = input.stick
         ZStack {
             if octagonal {
-                Color.clear.padSurface(RegularOctagon(), tint: gateFill.padTint(glass: glass), clear: glass) {
-                    RegularOctagon().fill(gateFill.padFill(glass: glass))
-                    RegularOctagon().stroke(Color.white.opacity(0.18), lineWidth: 1.2)
-                }
+                gate(RegularOctagon())
             } else {
-                Color.clear.padSurface(Circle(), tint: gateFill.padTint(glass: glass), clear: glass) {
-                    Circle().fill(gateFill.padFill(glass: glass))
-                    Circle().strokeBorder(Color.white.opacity(0.18), lineWidth: 1.2)
-                }
+                gate(Circle())
             }
             Color.clear
                 .frame(width: nub, height: nub)
@@ -401,14 +394,20 @@ struct PadStick: View {
                 }
                 .shadow(color: .black.opacity(0.45), radius: 3, y: 2)
                 // Pressed down while a thumb (or stick) moves it, like the buttons.
-                .scaleEffect(stick.x != 0 || stick.y != 0 ? padPressScale : 1)
-                .animation(pressAnimation, value: stick.x != 0 || stick.y != 0)
+                .padPressable(held: stick.x != 0 || stick.y != 0)
                 .offset(x: CGFloat(stick.x) * travel, y: CGFloat(-stick.y) * travel)
         }
         .frame(width: size, height: size)
         .padRegion("stick", .stick, shape: .circle)
         .accessibilityElement()
         .accessibilityLabel(accessibilityName)
+    }
+
+    private func gate<S: Shape>(_ shape: S) -> some View {
+        Color.clear.padSurface(shape, tint: gateFill.padTint(glass: glass), clear: glass) {
+            shape.fill(gateFill.padFill(glass: glass))
+            shape.stroke(Color.white.opacity(0.18), lineWidth: 1.2)
+        }
     }
 }
 

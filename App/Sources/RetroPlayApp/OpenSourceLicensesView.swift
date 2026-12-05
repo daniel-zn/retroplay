@@ -47,7 +47,7 @@ struct OpenSourceLicensesView: View {
                     SettingsIconLabel("GNU GPL v3", symbol: "doc.text.fill", color: .gray)
                 }
             } header: {
-                header("RetroPlay")
+                RetroPlaySectionHeader("RetroPlay")
             }
             .listRowBackground(RetroPlayTheme.card(for: colorScheme))
 
@@ -68,7 +68,7 @@ struct OpenSourceLicensesView: View {
                         }
                     }
                 } header: {
-                    header(group)
+                    RetroPlaySectionHeader(group)
                 }
                 .listRowBackground(RetroPlayTheme.card(for: colorScheme))
             }
@@ -95,12 +95,6 @@ struct OpenSourceLicensesView: View {
             groups[component.usedBy, default: []].append(component)
         }
         return order.map { ($0, groups[$0] ?? []) }
-    }
-
-    private func header(_ title: String) -> some View {
-        Text(title.uppercased())
-            .font(RetroPlayFont.footnote)
-            .foregroundStyle(RetroPlayTheme.secondaryText(for: colorScheme))
     }
 
     static func licensesURL(_ fileName: String) -> URL? {

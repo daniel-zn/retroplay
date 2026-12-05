@@ -53,7 +53,7 @@ struct SaveImportSheet: View {
                 if !batch.items.isEmpty { actions }
             }
         }
-        .retroPlayScrollEdge()
+        .scrollEdgeEffectStyle(.soft, for: .top)
         .environment(\.font, RetroPlayFont.callout)
         .retroPlayTypography()
         .tint(RetroPlayTheme.accent)
@@ -140,7 +140,7 @@ struct SaveImportSheet: View {
                 .accessibilityElement(children: .combine)
             }
         } header: {
-            sectionHeader("\(title) (\(items.count))")
+            RetroPlaySectionHeader("\(title) (\(items.count))")
         } footer: {
             if let footer {
                 Text(footer).font(RetroPlayFont.footnote).lineSpacing(2)
@@ -164,16 +164,9 @@ struct SaveImportSheet: View {
                 .accessibilityElement(children: .combine)
             }
         } header: {
-            sectionHeader("Skipped (\(batch.skipped.count))")
+            RetroPlaySectionHeader("Skipped (\(batch.skipped.count))")
         }
         .listRowBackground(Self.rowBackground)
-    }
-
-    private func sectionHeader(_ title: String) -> some View {
-        // Footnote rather than caption2: in capitals, 11 pt section names read as specks.
-        Text(title.uppercased())
-            .font(RetroPlayFont.footnote)
-            .foregroundStyle(RetroPlayTheme.secondaryText(for: colorScheme))
     }
 
     /// One button when nothing would be replaced; otherwise replace-all first and, when there

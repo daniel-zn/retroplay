@@ -110,29 +110,15 @@ struct GameArtworkView: View {
 
 /// Small system pill ("GBA", "N64", …).
 struct SystemBadge: View {
-    enum Style {
-        /// Dark translucent chip for use over art.
-        case onArt
-        /// Tinted chip for use on plain backgrounds.
-        case tinted
-    }
-
     let system: SystemID
-    var style: Style = .tinted
 
     var body: some View {
-        Text(RetroPlayTheme.shortName(system))
+        Text(system.shortName)
             .font(RetroPlayFont.sized(10, relativeTo: .caption2))
-            .foregroundStyle(style == .onArt ? .white : RetroPlayTheme.systemTint(system))
+            .foregroundStyle(RetroPlayTheme.systemTint(system))
             .padding(.horizontal, 6)
             .padding(.vertical, 4)
-            .background {
-                Capsule().fill(
-                    style == .onArt
-                        ? Color.black.opacity(0.35)
-                        : RetroPlayTheme.systemTint(system).opacity(0.16)
-                )
-            }
+            .background { Capsule().fill(RetroPlayTheme.systemTint(system).opacity(0.16)) }
             .accessibilityHidden(true)
     }
 }
@@ -183,7 +169,47 @@ struct GameTileView: View {
         if let lastPlayed {
             return lastPlayed.formatted(.relative(presentation: .named, unitsStyle: .abbreviated))
         }
-        return RetroPlayTheme.shortName(game.systemID)
+        return game.systemID.shortName
+    }
+}
+
+extension View {
+    /// Shared VoiceOver label, hint and optional Delete action for a library game item.
+    @ViewBuilder
+    func libraryGameAccessibility(
+        _ game: LibraryGame,
+        missing: Bool,
+        onRequestDelete: ((LibraryGame) -> Void)?
+    ) -> some View {
+        let base = accessibilityLabel(
+            missing
+                ? "\(game.displayName), \(game.systemID.displayName), file missing"
+                : "\(game.displayName), \(game.systemID.displayName)"
+        )
+        .accessibilityHint(missing ? "The game file was removed in Files" : "Starts the game")
+        if let onRequestDelete {
+            base.accessibilityAction(named: "Delete") { onRequestDelete(game) }
+        } else {
+            base
+        }
+    }
+}
+
+/// Shared long-press menu items for a library game (grid and Cover Flow).
+@ViewBuilder
+func libraryGameContextMenu(
+    _ game: LibraryGame,
+    played: Bool,
+    onSelect: @escaping (LibraryGame) -> Void,
+    onRequestDelete: ((LibraryGame) -> Void)?
+) -> some View {
+    Button { onSelect(game) } label: {
+        Label(played ? "Continue" : "Play", systemImage: "play.fill")
+    }
+    if let onRequestDelete {
+        Button(role: .destructive) { onRequestDelete(game) } label: {
+            Label("Delete", systemImage: "trash")
+        }
     }
 }
 

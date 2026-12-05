@@ -14,10 +14,6 @@ enum RetroPlayFont {
     private static var didAttemptRegistration = false
     private static let name = RetroPlayTypeface.postScriptName
 
-    static var largeTitle: Font { font(.largeTitle) }
-    static var title: Font { font(.title) }
-    static var title2: Font { font(.title2) }
-    static var title3: Font { font(.title3) }
     static var headline: Font { font(.headline) }
     static var body: Font { font(.body) }
     static var callout: Font { font(.callout) }

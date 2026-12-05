@@ -10,13 +10,6 @@ enum RetroPlayTheme {
         scheme == .dark ? Color.black : Color(uiColor: .systemGroupedBackground)
     }
 
-    static func section(for scheme: ColorScheme) -> Color {
-        // Dark UI matches Apple Music: full black chrome, not a grey nav band.
-        scheme == .dark
-            ? Color.black
-            : Color(uiColor: .secondarySystemGroupedBackground)
-    }
-
     static func card(for scheme: ColorScheme) -> Color {
         scheme == .dark
             ? Color(red: 0.12, green: 0.12, blue: 0.14)
@@ -46,20 +39,6 @@ enum RetroPlayTheme {
         case .genesis: return Color(red: 0.40, green: 0.56, blue: 0.98)
         case .atari7800: return Color(red: 0.95, green: 0.62, blue: 0.30)
         case .ps1: return Color(red: 0.72, green: 0.74, blue: 0.80)
-        }
-    }
-
-    static func shortName(_ id: SystemID) -> String {
-        switch id {
-        case .gba: return "GBA"
-        case .n64: return "N64"
-        case .nds: return "NDS"
-        case .psp: return "PSP"
-        case .nes: return "NES"
-        case .snes: return "SNES"
-        case .genesis: return "Genesis"
-        case .atari7800: return "7800"
-        case .ps1: return "PS1"
         }
     }
 

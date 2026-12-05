@@ -22,3 +22,17 @@ struct RetroPlayUnavailableView: View {
         }
     }
 }
+
+/// Uppercase footnote section header shared by Settings, Save Import, and Open Source Licenses.
+struct RetroPlaySectionHeader: View {
+    let title: String
+    @Environment(\.colorScheme) private var colorScheme
+
+    init(_ title: String) { self.title = title }
+
+    var body: some View {
+        Text(title.uppercased())
+            .font(RetroPlayFont.footnote)
+            .foregroundStyle(RetroPlayTheme.secondaryText(for: colorScheme))
+    }
+}

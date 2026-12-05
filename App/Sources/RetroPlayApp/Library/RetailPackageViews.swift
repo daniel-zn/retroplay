@@ -299,43 +299,36 @@ private extension UIColor {
     }
 }
 
-/// The average colour down a cover's right edge, so a box's side carries on from its front.
-/// Worked out once per picture.
+/// Average colour along a cover's edge, cached once per image so a box's sides continue from its front.
 @MainActor
 enum CoverEdgeColor {
-    private static let cache = NSCache<UIImage, UIColor>()
-
-    private static let topCache = NSCache<UIImage, UIColor>()
     private static let leftCache = NSCache<UIImage, UIColor>()
+    private static let topCache = NSCache<UIImage, UIColor>()
 
-    static func right(of image: UIImage) -> UIColor? {
-        if let known = cache.object(forKey: image) { return known }
-        guard let cg = image.cgImage, cg.width > 4, cg.height > 0 else { return nil }
-        let strip = max(cg.width / 25, 1)
-        guard let color = average(cg, CGRect(x: cg.width - strip, y: 0, width: strip, height: cg.height)) else {
-            return nil
-        }
-        cache.setObject(color, forKey: image)
-        return color
-    }
-
-    /// The average colour down a cover's left edge (its spine side).
+    /// Average colour down a cover's left edge (its spine side).
     static func left(of image: UIImage) -> UIColor? {
-        if let known = leftCache.object(forKey: image) { return known }
-        guard let cg = image.cgImage, cg.width > 4, cg.height > 0 else { return nil }
-        let strip = max(cg.width / 25, 1)
-        guard let color = average(cg, CGRect(x: 0, y: 0, width: strip, height: cg.height)) else { return nil }
-        leftCache.setObject(color, forKey: image)
-        return color
+        edge(of: image, cache: leftCache) { cg in
+            guard cg.width > 4, cg.height > 0 else { return nil }
+            return CGRect(x: 0, y: 0, width: max(cg.width / 25, 1), height: cg.height)
+        }
     }
 
-    /// The average colour along a cover's top edge.
+    /// Average colour along a cover's top edge.
     static func top(of image: UIImage) -> UIColor? {
-        if let known = topCache.object(forKey: image) { return known }
-        guard let cg = image.cgImage, cg.width > 0, cg.height > 4 else { return nil }
-        let strip = max(cg.height / 25, 1)
-        guard let color = average(cg, CGRect(x: 0, y: 0, width: cg.width, height: strip)) else { return nil }
-        topCache.setObject(color, forKey: image)
+        edge(of: image, cache: topCache) { cg in
+            guard cg.width > 0, cg.height > 4 else { return nil }
+            return CGRect(x: 0, y: 0, width: cg.width, height: max(cg.height / 25, 1))
+        }
+    }
+
+    private static func edge(
+        of image: UIImage,
+        cache: NSCache<UIImage, UIColor>,
+        strip: (CGImage) -> CGRect?
+    ) -> UIColor? {
+        if let known = cache.object(forKey: image) { return known }
+        guard let cg = image.cgImage, let rect = strip(cg), let color = average(cg, rect) else { return nil }
+        cache.setObject(color, forKey: image)
         return color
     }
 

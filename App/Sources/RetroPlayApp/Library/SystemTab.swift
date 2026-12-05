@@ -18,33 +18,7 @@ public enum SystemTab: String, CaseIterable, Identifiable, Sendable {
 
     public var id: String { rawValue }
 
-    public var title: String {
-        switch self {
-        case .all: return "All"
-        case .gba: return "GBA"
-        case .n64: return "N64"
-        case .nds: return "NDS"
-        case .psp: return "PSP"
-        case .nes: return "NES"
-        case .snes: return "SNES"
-        case .genesis: return "Genesis"
-        case .atari7800: return "7800"
-        case .ps1: return "PS1"
-        }
-    }
+    public var title: String { systemID?.shortName ?? "All" }
 
-    public var systemID: SystemID? {
-        switch self {
-        case .all: return nil
-        case .gba: return .gba
-        case .n64: return .n64
-        case .nds: return .nds
-        case .psp: return .psp
-        case .nes: return .nes
-        case .snes: return .snes
-        case .genesis: return .genesis
-        case .atari7800: return .atari7800
-        case .ps1: return .ps1
-        }
-    }
+    public var systemID: SystemID? { SystemID(rawValue: rawValue) }
 }
