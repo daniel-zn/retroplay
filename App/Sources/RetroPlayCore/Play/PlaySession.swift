@@ -170,6 +170,11 @@ public final class PlaySession {
         inGameSaveDate = InGameSave.lastSaved(for: game, paths: paths)
     }
 
+    private func resumeIfActive() {
+        guard !busy, !importingSave, !menuOpen, !didLeave, !leaving, environment.isAppActive() else { return }
+        core?.resume()
+    }
+
     public func setMenuOpen(_ open: Bool) {
         guard open != menuOpen else { return }
         menuOpen = open
@@ -177,8 +182,8 @@ public final class PlaySession {
             environment.releaseInput()
             core?.pause()
             inGameSaveDate = InGameSave.lastSaved(for: game, paths: paths)
-        } else if environment.isAppActive(), !didLeave, !leaving {
-            core?.resume()
+        } else {
+            resumeIfActive()
         }
     }
 
@@ -200,15 +205,13 @@ public final class PlaySession {
     }
 
     public func quickSave() async {
-        guard let core, core.supportsSaveState, !busy, !leaving, !didLeave, !autoResumePending else { return }
+        guard let core, core.supportsSaveState, !busy, !importingSave, !leaving, !didLeave, !autoResumePending else { return }
         busy = true
         // Pause before checking runtime error so no frame runs between the check and the save.
         core.pause()
         defer {
             busy = false
-            if !menuOpen, !didLeave, !leaving, environment.isAppActive(), self.core === core {
-                core.resume()
-            }
+            resumeIfActive()
         }
         // A core stopped on a runtime error would save (and later resume) the broken state.
         guard await !core.hadRuntimeError(), self.core === core, !didLeave else { return }
@@ -229,7 +232,7 @@ public final class PlaySession {
                 command,
                 context: PlayLoadDriver.Context(
                     core: core,
-                    saveBusy: busy,
+                    saveBusy: busy || importingSave,
                     entries: saveEntries,
                     // The menu is open, so the game is paused; loading closes the menu and resumes.
                     wasPaused: true,
@@ -258,6 +261,7 @@ public final class PlaySession {
             refreshSaveEntries()
         case .setBusy(let value):
             busy = value
+            if !value { resumeIfActive() }
         }
     }
 
@@ -344,7 +348,12 @@ public final class PlaySession {
         defer { pending.access.stop() }
         guard !importingSave, !didLeave, !leaving else { return }
         importingSave = true
-        defer { importingSave = false }
+        defer {
+            importingSave = false
+            resumeIfActive()
+        }
+        // Cancel any pending load/restart command so it cannot race the battery-save install.
+        loadCoordinator.cancel()
         guard await BatterySaveReload.waitForSaveIdle(isSaveBusy: { self.busy }, sleep: sleepNanoseconds) else {
             saveImportMessage = BatterySaveReload.saveIdleTimeoutNotice
             return
@@ -367,9 +376,6 @@ public final class PlaySession {
                         try await writeQuickSave(running)
                     } catch {
                         busy = false
-                        if !menuOpen, !didLeave, !leaving, environment.isAppActive(), self.core === running {
-                            running.resume()
-                        }
                         saveImportMessage = "Couldn't save your progress before importing, so nothing was changed. \(error.localizedDescription)"
                         return
                     }
@@ -381,6 +387,10 @@ public final class PlaySession {
             environment.attachVideo(nil)
             core = nil
             await running.stopAndWait()
+        } else {
+            // Even with no running core yet, bump the token so an in-flight boot() loading a ROM
+            // cannot start a core while installSave writes the battery save.
+            sessionToken = sessionToken.bumped()
         }
         guard !didLeave, !leaving else { return }
         var imported = false
@@ -466,7 +476,7 @@ public final class PlaySession {
         guard let core else { return }
         switch newPhase {
         case .active:
-            if !menuOpen, !didLeave, !leaving { core.resume() }
+            resumeIfActive()
         case .inactive:
             // Control Center, a call banner: pause only; the player is usually coming back.
             environment.releaseInput()
@@ -483,7 +493,7 @@ public final class PlaySession {
     /// iOS may end a backgrounded app without warning; keep a save state of where the
     /// player was. Runs inside a background task so the write can finish.
     private func saveForBackground(_ core: any EmulatorCore) {
-        guard core.supportsSaveState, phase == .running, !busy, !leaving, !didLeave,
+        guard core.supportsSaveState, phase == .running, !busy, !importingSave, !leaving, !didLeave,
               !autoResumePending
         else { return }
         busy = true
@@ -491,6 +501,7 @@ public final class PlaySession {
         Task { @MainActor in
             defer {
                 busy = false
+                resumeIfActive()
                 endBackgroundTime()
             }
             // A core stopped on a runtime error would save (and later resume) the broken state.
