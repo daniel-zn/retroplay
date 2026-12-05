@@ -65,9 +65,14 @@ final class CoverFlowScene {
     var input: Input? {
         didSet {
             guard input != oldValue else { return }
-            if input?.size != oldValue?.size || input?.stage != oldValue?.stage
-                || input?.artRevision != oldValue?.artRevision || input?.dark != oldValue?.dark {
+            if input?.size != oldValue?.size || input?.stage != oldValue?.stage || input?.dark != oldValue?.dark {
                 clear()
+            } else if input?.artRevision != oldValue?.artRevision || input?.missing != oldValue?.missing {
+                // Only the boxes whose cover (or missing mark) changed are drawn again; box
+                // art downloads one cover at a time, and redrawing every box each time made
+                // the row stutter while it came in.
+                needsCoverCheck = true
+                dropSpares()
             }
             placeCamera()
             needsTint = true
@@ -87,8 +92,13 @@ final class CoverFlowScene {
     var offset: () -> Double = { 0 }
     var artwork: (LibraryGame) -> CoverArt? = { _ in nil }
 
+    /// Boxes in view, and the ones that left it lately (kept, out of the scene, so a swipe
+    /// back doesn't draw them again; a box costs three rendered pictures).
     private var boxes: [UUID: CoverBoxEntity] = [:]
+    private var spares: [UUID: CoverBoxEntity] = [:]
+    static let spareLimit = 40
     private var needsTint = true
+    private var needsCoverCheck = false
     /// The offset the boxes were last placed for: a frame where the row hasn't moved (at rest,
     /// or while the page is pulled down) leaves them as they are.
     private var placedAt: Double?
@@ -116,7 +126,19 @@ final class CoverFlowScene {
     private func clear() {
         for box in boxes.values { box.entity.removeFromParent() }
         boxes.removeAll()
+        spares.removeAll()
         placedAt = nil
+    }
+
+    private func dropSpares() {
+        spares.removeAll()
+    }
+
+    /// Keeps the spares nearest to `index`, at most `spareLimit`.
+    private func trimSpares(around index: Int) {
+        guard spares.count > Self.spareLimit else { return }
+        let farthest = spares.sorted { abs($0.value.index - index) > abs($1.value.index - index) }
+        for (id, _) in farthest.prefix(spares.count - Self.spareLimit) { spares[id] = nil }
     }
 
     /// Moves every box to where the scroll puts it this frame; builds the ones coming into
@@ -140,11 +162,24 @@ final class CoverFlowScene {
         for (id, box) in boxes where !wanted.contains(id) {
             box.entity.removeFromParent()
             boxes[id] = nil
+            spares[id] = box
         }
         let u = Self.unit
         for index in window {
             let game = input.games[index]
-            let box = boxes[game.id] ?? makeBox(game, input: input)
+            var kept = boxes[game.id]
+            let entering = kept == nil
+            if kept == nil, let spare = spares.removeValue(forKey: game.id) {
+                root.addChild(spare.entity)
+                kept = spare
+            }
+            if let built = kept, needsCoverCheck,
+               built.cover !== artwork(game)?.image || built.missing != input.missing.contains(game.id) {
+                built.entity.removeFromParent()
+                kept = nil
+            }
+            let box = kept ?? makeBox(game, input: input)
+            box.index = index
             boxes[game.id] = box
             let place = stage.place(distance: Double(index) * metrics.step - offset,
                                     height: box.size.height, depth: box.size.depth)
@@ -152,11 +187,13 @@ final class CoverFlowScene {
             box.entity.scale = SIMD3(repeating: Float(place.scale))
             box.entity.orientation = simd_quatf(angle: Float(CoverFlow.pitch * .pi / 180), axis: [1, 0, 0])
                 * simd_quatf(angle: Float(place.yaw * .pi / 180), axis: [0, 1, 0])
-            if needsTint {
+            if needsTint || entering || kept == nil {
                 box.tint(dimming: metrics.pose(distance: Double(index - input.liveIndex) * metrics.step).dimming)
             }
         }
         needsTint = false
+        needsCoverCheck = false
+        trimSpares(around: window.lowerBound + window.count / 2)
     }
 
     private func makeBox(_ game: LibraryGame, input: Input) -> CoverBoxEntity {
@@ -178,7 +215,13 @@ final class CoverBoxEntity {
     let entity: ModelEntity
     /// Points: as wide and tall as the cover, as deep as its system's box.
     let size: (width: Double, height: Double, depth: Double)
+    /// What it was drawn from, to tell when it must be drawn again.
+    let cover: UIImage?
+    let missing: Bool
+    /// Its place in the row when last placed.
+    var index = 0
     private let faces: [UnlitMaterial]
+    private var dimming: Double?
 
     /// Faces of `MeshResource.generateBox(splitFaces: true)`, in its order.
     enum Face: Int, CaseIterable {
@@ -190,6 +233,8 @@ final class CoverBoxEntity {
         let drawn = metrics.coverSize(aspect: aspect)
         let depth = (metrics.coverWidth * CoverFlow.boxDepth(game.systemID)).rounded()
         size = (drawn.width, drawn.height, depth)
+        self.cover = cover?.image
+        self.missing = missing
         let package = RetailPackage.of(game.systemID)
         let radius = min(depth * package.edgeRounding, depth / 2, drawn.width / 5)
         let u = CoverFlowScene.unit
@@ -204,6 +249,10 @@ final class CoverBoxEntity {
 
     /// Darkens a box far from the middle.
     func tint(dimming: Double) {
+        // The six materials are set again only when the shade changes (a swipe moves the
+        // middle cover, which changes it for a few boxes, not all of them).
+        guard dimming != self.dimming else { return }
+        self.dimming = dimming
         let shade = UIColor(white: CGFloat(1 - dimming), alpha: 1)
         entity.model?.materials = faces.map { face in
             var material = face
