@@ -98,9 +98,25 @@ public final class LibraryStore: ObservableObject {
 
     /// Copies an import left half done when the app was ended mid-copy (their hidden
     /// `.importing-…` names), at launch, before any import starts.
+    /// Scans with POSIX `opendir`/`readdir` so 2,000 clean files allocate zero `String`s.
     private func removePartialCopies() {
         let games = savePaths.gamesDirectory
-        for name in (try? fileManager.contentsOfDirectory(atPath: games.path)) ?? [] where name.hasPrefix(".importing-") {
+        guard let dir = opendir(games.path) else { return }
+        defer { closedir(dir) }
+        var stale: [String] = []
+        while let entry = readdir(dir) {
+            guard Int(entry.pointee.d_namlen) >= 11 else { continue }
+            let isPartial = withUnsafePointer(to: entry.pointee.d_name) { ptr -> Bool in
+                strncmp(UnsafeRawPointer(ptr).assumingMemoryBound(to: CChar.self), ".importing-", 11) == 0
+            }
+            if isPartial {
+                let name = withUnsafePointer(to: entry.pointee.d_name) { ptr -> String in
+                    String(cString: UnsafeRawPointer(ptr).assumingMemoryBound(to: CChar.self))
+                }
+                stale.append(name)
+            }
+        }
+        for name in stale {
             try? fileManager.removeItem(at: games.appendingPathComponent(name))
         }
     }
@@ -195,19 +211,49 @@ public final class LibraryStore: ObservableObject {
     /// "Game (USA)") but may store it as `Game (USA)-1.nds` after a base-name clash
     /// (`uniqueFileName`), so both the stored base and that base minus a trailing `-N` count.
     nonisolated static func cleanedLegacyDisplayName(for game: LibraryGame) -> String? {
+        // Fast path: when displayName has no dot and nothing TitleCleanup can change,
+        // ROMImporter.displayName(fromFileName:) would return it verbatim regardless of
+        // whether it matches the file's raw base name.
+        if !game.displayName.isEmpty,
+           !game.displayName.contains("."),
+           !ROMImporter.titleMayChange(game.displayName) {
+            return nil
+        }
         let fileName = (game.relativePath as NSString).lastPathComponent
         let ext = (fileName as NSString).pathExtension
         let storedBase = (fileName as NSString).deletingPathExtension
-        var rawNames = [storedBase]
-        if let suffix = storedBase.range(of: #"-[0-9]+$"#, options: .regularExpression),
-           suffix.lowerBound > storedBase.startIndex {
-            rawNames.append(String(storedBase[..<suffix.lowerBound]))
+        let matchesStored: Bool
+        if storedBase == game.displayName {
+            matchesStored = true
+        } else if let unsuffixed = Self.strippingNumericSuffix(storedBase) {
+            matchesStored = unsuffixed == game.displayName
+        } else {
+            matchesStored = false
         }
-        guard rawNames.contains(game.displayName) else { return nil }
+        guard matchesStored else { return nil }
         let originalFileName = ext.isEmpty ? game.displayName : "\(game.displayName).\(ext)"
         let cleaned = ROMImporter.displayName(fromFileName: originalFileName)
         guard !cleaned.isEmpty, cleaned != game.displayName else { return nil }
         return cleaned
+    }
+
+    /// Strips a trailing `-[0-9]+` when there is at least one character before the hyphen.
+    nonisolated private static func strippingNumericSuffix(_ base: String) -> Substring? {
+        let utf8 = base.utf8
+        guard var i = utf8.indices.last else { return nil }
+        var sawDigit = false
+        while true {
+            let byte = utf8[i]
+            if byte >= 0x30 && byte <= 0x39 {
+                sawDigit = true
+            } else if byte == 0x2D, sawDigit, i > utf8.startIndex {
+                return base[..<i]
+            } else {
+                return nil
+            }
+            if i == utf8.startIndex { return nil }
+            i = utf8.index(before: i)
+        }
     }
 
     /// PSP games added from .cso files before RetroPlay read their ID: reads it now (a few
@@ -747,7 +793,6 @@ public final class LibraryStore: ObservableObject {
         for item in staged {
             switch item {
             case .added(let entry, _):
-                games.insert(entry, at: 0)
                 summary.added.append(entry)
             case .duplicate(let name):
                 summary.duplicates.append(name)
@@ -762,6 +807,8 @@ public final class LibraryStore: ObservableObject {
             }
         }
         guard !summary.added.isEmpty else { return summary }
+        // Same order as inserting each added entry at index 0, without O(N*M) array shifts.
+        games.insert(contentsOf: summary.added.reversed(), at: 0)
         do {
             try save()
         } catch {
@@ -820,11 +867,14 @@ public final class LibraryStore: ObservableObject {
     }
 
     nonisolated static func fileSize(_ url: URL) -> Int64? {
-        guard let values = try? url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey]),
-              values.isRegularFile == true,
-              let size = values.fileSize
-        else { return nil }
-        return Int64(size)
+        guard url.isFileURL else { return nil }
+        var st = stat()
+        let ok = url.withUnsafeFileSystemRepresentation { ptr -> Bool in
+            guard let ptr else { return false }
+            return stat(ptr, &st) == 0
+        }
+        guard ok, (st.st_mode & S_IFMT) == S_IFREG else { return nil }
+        return Int64(st.st_size)
     }
 
     /// SHA-256 of the first and last 64 KB — cheap even for multi-GB ISOs.

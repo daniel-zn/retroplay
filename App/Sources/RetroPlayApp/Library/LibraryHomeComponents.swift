@@ -10,13 +10,7 @@ import RetroPlayCore
 enum LibraryActivity {
     static func lastPlayed(for games: [LibraryGame]) async -> [UUID: Date] {
         await Task.detached(priority: .utility) {
-            var result: [UUID: Date] = [:]
-            for game in games {
-                if let date = SaveStateStore.newestEntry(system: game.systemID, gameID: game.id)?.modifiedAt {
-                    result[game.id] = date
-                }
-            }
-            return result
+            SaveStateStore.newestDates(for: games)
         }.value
     }
 }
@@ -36,6 +30,8 @@ final class LibrarySortCache {
     }
     private var key: Key?
     private var result: [LibraryGame] = []
+    private var countsGames: [LibraryGame]?
+    private var countsResult: [SystemTab: Int] = [:]
 
     func sorted(_ games: [LibraryGame], system: SystemID?, sort: LibrarySort, lastPlayed: [UUID: Date]) -> [LibraryGame] {
         if let key, key.system == system, key.sort == sort, key.games == games, key.lastPlayed == lastPlayed {
@@ -46,6 +42,23 @@ final class LibrarySortCache {
             sort.sorted(system.map { system in games.filter { $0.systemID == system } } ?? games, lastPlayed: lastPlayed)
         }
         return result
+    }
+
+    func tabCounts(for games: [LibraryGame]) -> [SystemTab: Int] {
+        if let countsGames, countsGames == games {
+            return countsResult
+        }
+        countsGames = games
+        var bySystem: [SystemID: Int] = [:]
+        for game in games {
+            bySystem[game.systemID, default: 0] += 1
+        }
+        var counts: [SystemTab: Int] = [.all: games.count]
+        for tab in SystemTab.allCases {
+            if let system = tab.systemID { counts[tab] = bySystem[system] ?? 0 }
+        }
+        countsResult = counts
+        return counts
     }
 }
 

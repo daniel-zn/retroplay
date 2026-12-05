@@ -504,32 +504,73 @@ public struct LibrarySaveImporter: Sendable {
             truncated: scan.truncated
         )
         batch.notes = scan.notes
-        let index = TitleIndex(games: games.filter { SaveFormat.of($0.systemID).layout == .batteryFile })
-        let pspGames = games
-            .filter { $0.systemID == .psp && $0.pspProductID != nil }
-            .sorted { $0.displayName.localizedStandardCompare($1.displayName) == .orderedAscending }
-
         guard !scan.cancelled else { return SaveImportBatch() }
+        let hasFileCandidates = scan.candidates.contains {
+            if case .file = $0.kind { return true }
+            return false
+        }
+        let hasPSPCandidates = scan.candidates.contains {
+            if case .pspFolder = $0.kind { return true }
+            return false
+        }
+        let index = hasFileCandidates
+            ? TitleIndex(games: games.filter { SaveFormat.of($0.systemID).layout == .batteryFile })
+            : TitleIndex(games: [])
+        let pspGames = hasPSPCandidates
+            ? games
+                .filter { $0.systemID == .psp && $0.pspProductID != nil }
+                .sorted { $0.displayName.localizedStandardCompare($1.displayName) == .orderedAscending }
+            : []
+        let pspProductIDs = pspGames.compactMap(\.pspProductID)
+        var pspOwnersByID: [String: [LibraryGame]] = [:]
+        for game in pspGames {
+            if let id = game.pspProductID { pspOwnersByID[id, default: []].append(game) }
+        }
         var planned: [(item: SaveImportItem, modified: Date?)] = []
         // N64 loose saves (.eep, .mpk, .sra, .fla): matched like any save, then one item per
         // game holding every region they write.
-        let n64Games = games.filter { $0.systemID == .n64 }
         let isLooseN64: (SaveImportCandidate) -> Bool = { candidate in
             guard case .file(let ext, _) = candidate.kind, N64CombinedSave.looseExtensions.contains(ext) else { return false }
             return candidate.folderHints.isEmpty || candidate.folderHints.contains(.n64)
         }
-        planned += planLooseN64(scan.candidates.filter(isLooseN64), games: n64Games, skipped: &batch.skipped, paths: paths, fileManager: fileManager)
-        for candidate in scan.candidates where !isLooseN64(candidate) {
+        let looseN64 = scan.candidates.filter(isLooseN64)
+        if !looseN64.isEmpty {
+            let n64Games = games.filter { $0.systemID == .n64 }
+            planned += planLooseN64(looseN64, games: n64Games, skipped: &batch.skipped, paths: paths, fileManager: fileManager)
+        }
+        let regularCandidates = scan.candidates.filter { !isLooseN64($0) }
+        // Match files in memory first, then read matched headers concurrently so File Provider
+        // coordinated reads overlap instead of waiting one XPC round-trip at a time.
+        var fileMatches: [Int: MatchedFile] = [:]
+        var outcomes: [Result<SaveImportItem, SkippedSave>?] = Array(repeating: nil, count: regularCandidates.count)
+        for (idx, candidate) in regularCandidates.enumerated() {
             if Task.isCancelled { return SaveImportBatch() }
-            let outcome: Result<SaveImportItem, SkippedSave>
             switch candidate.kind {
             case .file(let ext, let size):
-                outcome = planFile(candidate, ext: ext, size: size, index: index, paths: paths, fileManager: fileManager)
+                switch matchFile(candidate, ext: ext, size: size, index: index) {
+                case .success(let matched): fileMatches[idx] = matched
+                case .failure(let skipped): outcomes[idx] = .failure(skipped)
+                }
             case .pspFolder(let name):
-                outcome = planPSPFolder(candidate, name: name, games: pspGames, paths: paths, fileManager: fileManager)
+                outcomes[idx] = planPSPFolder(
+                    candidate, name: name, pspProductIDs: pspProductIDs, ownersByID: pspOwnersByID,
+                    paths: paths, fileManager: fileManager
+                )
             }
+        }
+        if !fileMatches.isEmpty {
+            let orderedKeys = fileMatches.keys.sorted()
+            let headers = Self.readHeaders(for: orderedKeys.map { fileMatches[$0]!.candidate.url })
+            if Task.isCancelled { return SaveImportBatch() }
+            for (pos, idx) in orderedKeys.enumerated() {
+                let matched = fileMatches[idx]!
+                outcomes[idx] = finalizeMatchedFile(matched, headerResult: headers[pos], paths: paths, fileManager: fileManager)
+            }
+        }
+        for (idx, outcome) in outcomes.enumerated() {
+            guard let outcome else { continue }
             switch outcome {
-            case .success(let item): planned.append((item, candidate.modified))
+            case .success(let item): planned.append((item, regularCandidates[idx].modified))
             case .failure(let skipped) where skipped.reason == SaveFolderScanner.otherSystemReason:
                 batch.otherSystemSaves += 1
             case .failure(let skipped): batch.skipped.append(skipped)
@@ -697,17 +738,37 @@ public struct LibrarySaveImporter: Sendable {
         return planned
     }
 
-    private func planFile(
+    private enum MatchedTarget {
+        case libraryGame(LibraryGame)
+        case kept(SystemID)
+    }
+
+    private struct MatchedFile {
+        let candidate: SaveImportCandidate
+        let ext: String
+        let size: Int
+        let target: MatchedTarget
+    }
+
+    private static let systemsByROMExtension: [String: Set<SystemID>] = {
+        var map: [String: Set<SystemID>] = [:]
+        for system in SystemID.allCases {
+            for ext in system.fileExtensions {
+                map[ext, default: []].insert(system)
+            }
+        }
+        return map
+    }()
+
+    private func matchFile(
         _ candidate: SaveImportCandidate,
         ext: String,
         size: Int,
-        index: TitleIndex,
-        paths: SavePaths,
-        fileManager: FileManager
-    ) -> Result<SaveImportItem, SkippedSave> {
+        index: TitleIndex
+    ) -> Result<MatchedFile, SkippedSave> {
         let name = candidate.displayPath
         let base = (candidate.url.lastPathComponent as NSString).deletingPathExtension
-        if TitleIndex.memoryCardExtensions.contains(ext), base.range(of: #"_2$"#, options: .regularExpression) != nil {
+        if TitleIndex.memoryCardExtensions.contains(ext), base.hasSuffix("_2") {
             return .failure(SkippedSave(
                 name: name,
                 reason: "This is memory card 2. RetroPlay uses card 1 only; import the _1 card."
@@ -716,10 +777,8 @@ public struct LibrarySaveImporter: Sendable {
         // Which systems it can be for, before any name is looked at: a ROM extension in the
         // name (Zelda.gba.sav) says so outright; otherwise the folder (saves/melonDS/) does. A
         // name and folder that disagree, or a match only on another system, are refused.
-        let named = Set(SystemID.allCases.filter { system in
-            let inner = (base as NSString).pathExtension.lowercased()
-            return !inner.isEmpty && system.fileExtensions.contains(inner)
-        })
+        let inner = (base as NSString).pathExtension.lowercased()
+        let named: Set<SystemID> = inner.isEmpty ? [] : (Self.systemsByROMExtension[inner] ?? [])
         let folder = candidate.folderHints
         if !named.isEmpty, !folder.isEmpty, named.isDisjoint(with: folder) {
             return .failure(SkippedSave(
@@ -728,8 +787,11 @@ public struct LibrarySaveImporter: Sendable {
             ))
         }
         let hinted = !named.isEmpty ? named : folder
-        let fits = Set(SystemID.allCases.filter { SaveFormat.of($0).accepts(extension: ext, size: size) })
-        let eligible = (hinted.isEmpty ? fits : hinted.intersection(fits))
+        var fits = Set<SystemID>()
+        for system in SystemID.allCases where SaveFormat.of(system).accepts(extension: ext, size: size) {
+            fits.insert(system)
+        }
+        let eligible = hinted.isEmpty ? fits : hinted.intersection(fits)
 
         var otherSystemMatch: LibraryGame?
         for tier in TitleIndex.Tier.allCases {
@@ -744,25 +806,7 @@ public struct LibrarySaveImporter: Sendable {
                     reason: "Fits more than one game: \(names.joined(separator: ", ")). Rename it to match one game's file."
                 ))
             }
-            let header: Data
-            do {
-                header = try CoordinatedRead.run(candidate.url) { try Self.readHeader($0) }
-            } catch {
-                return .failure(SaveFolderScanner.readError(name, error))
-            }
-            do {
-                try SaveGameImporter.validateBatteryFile(extension: ext, size: size, header: header, system: game.systemID)
-            } catch {
-                return .failure(SkippedSave(name: name, reason: error.localizedDescription))
-            }
-            let dest = SaveFormat.of(game.systemID).destination(for: game, paths: paths)
-            let plan = importer.plan(
-                dest: dest,
-                source: candidate.url.lastPathComponent,
-                fileManager: fileManager,
-                check: .batteryFile(system: game.systemID, extension: ext, lenient: false)
-            )
-            return .success(SaveImportItem(game: game, sourceURL: candidate.url, sourceName: name, plan: plan))
+            return .success(MatchedFile(candidate: candidate, ext: ext, size: size, target: .libraryGame(game)))
         }
         guard let other = otherSystemMatch else {
             guard !eligible.isEmpty else {
@@ -774,7 +818,10 @@ public struct LibrarySaveImporter: Sendable {
                     reason: "No game in your library has this name, and nothing says which system it's for. Import the game first, or keep the save in a folder named after its system (GBA, SNES…) and import it again."
                 ))
             }
-            return keep(candidate, ext: ext, size: size, system: system, paths: paths, fileManager: fileManager)
+            guard SavePaths.isSafeFileName(candidate.url.lastPathComponent) else {
+                return .failure(SkippedSave(name: name, reason: "No game in your library has this name. Import the game first."))
+            }
+            return .success(MatchedFile(candidate: candidate, ext: ext, size: size, target: .kept(system)))
         }
         if !hinted.isEmpty, !hinted.contains(other.systemID) {
             return .failure(SkippedSave(
@@ -785,47 +832,64 @@ public struct LibrarySaveImporter: Sendable {
         return .failure(SkippedSave(name: name, reason: rejection(ext: ext, size: size, system: other.systemID)))
     }
 
-    /// A save for a game not in the library, whose system is known: kept under its own name
-    /// (`KeptSaves`) with the same checks and the same replace / keep choice, and moved to the
-    /// game's save when the game is added.
-    private func keep(
-        _ candidate: SaveImportCandidate,
-        ext: String,
-        size: Int,
-        system: SystemID,
+    private func finalizeMatchedFile(
+        _ matched: MatchedFile,
+        headerResult: Result<Data, Error>,
         paths: SavePaths,
         fileManager: FileManager
     ) -> Result<SaveImportItem, SkippedSave> {
+        let candidate = matched.candidate
         let name = candidate.displayPath
-        let fileName = candidate.url.lastPathComponent
-        guard SavePaths.isSafeFileName(fileName) else {
-            return .failure(SkippedSave(name: name, reason: "No game in your library has this name. Import the game first."))
-        }
         let header: Data
         do {
-            header = try CoordinatedRead.run(candidate.url) { try Self.readHeader($0) }
+            header = try headerResult.get()
         } catch {
             return .failure(SaveFolderScanner.readError(name, error))
         }
-        do {
-            try SaveGameImporter.validateBatteryFile(extension: ext, size: size, header: header, system: system)
-        } catch {
-            return .failure(SkippedSave(name: name, reason: error.localizedDescription))
+        switch matched.target {
+        case .libraryGame(let game):
+            do {
+                try SaveGameImporter.validateBatteryFile(extension: matched.ext, size: matched.size, header: header, system: game.systemID)
+            } catch {
+                return .failure(SkippedSave(name: name, reason: error.localizedDescription))
+            }
+            let dest = SaveFormat.of(game.systemID).destination(for: game, paths: paths)
+            let plan = importer.plan(
+                dest: dest,
+                source: candidate.url.lastPathComponent,
+                fileManager: fileManager,
+                check: .batteryFile(system: game.systemID, extension: matched.ext, lenient: false)
+            )
+            return .success(SaveImportItem(game: game, sourceURL: candidate.url, sourceName: name, plan: plan))
+        case .kept(let system):
+            let fileName = candidate.url.lastPathComponent
+            do {
+                try SaveGameImporter.validateBatteryFile(extension: matched.ext, size: matched.size, header: header, system: system)
+            } catch {
+                return .failure(SkippedSave(name: name, reason: error.localizedDescription))
+            }
+            let base = (fileName as NSString).deletingPathExtension
+            let plan = importer.plan(
+                dest: KeptSaves.url(system: system, fileName: fileName, paths: paths),
+                source: fileName,
+                fileManager: fileManager,
+                check: .batteryFile(system: system, extension: matched.ext, lenient: false)
+            )
+            return .success(SaveImportItem(
+                game: LibraryGame(displayName: base, systemID: system, relativePath: ""),
+                sourceURL: candidate.url,
+                sourceName: name,
+                plan: plan,
+                forMissingGame: true
+            ))
         }
-        let base = (fileName as NSString).deletingPathExtension
-        let plan = importer.plan(
-            dest: KeptSaves.url(system: system, fileName: fileName, paths: paths),
-            source: fileName,
-            fileManager: fileManager,
-            check: .batteryFile(system: system, extension: ext, lenient: false)
-        )
-        return .success(SaveImportItem(
-            game: LibraryGame(displayName: base, systemID: system, relativePath: ""),
-            sourceURL: candidate.url,
-            sourceName: name,
-            plan: plan,
-            forMissingGame: true
-        ))
+    }
+
+    /// Reads the first 8 bytes of each matched save URL using batched `NSFileCoordinator`
+    /// intents (one XPC round-trip per batch instead of one per file, falling back to per-file
+    /// coordination if a batch fails).
+    private static func readHeaders(for urls: [URL]) -> [Result<Data, Error>] {
+        CoordinatedRead.runBatch(urls) { try Self.readHeader($0) }
     }
 
     private func rejection(ext: String, size: Int, system: SystemID) -> String {
@@ -840,15 +904,16 @@ public struct LibrarySaveImporter: Sendable {
     private func planPSPFolder(
         _ candidate: SaveImportCandidate,
         name: String,
-        games: [LibraryGame],
+        pspProductIDs: [String],
+        ownersByID: [String: [LibraryGame]],
         paths: SavePaths,
         fileManager: FileManager
     ) -> Result<SaveImportItem, SkippedSave> {
         // Every copy of a game shares the memory stick folder: the first owner names the row,
         // and all of them boot fresh.
         // The longest matching ID owns the folder (invariant D3).
-        let ownerID = SaveGameImporter.pspSaveFolderOwner(name, among: games.compactMap(\.pspProductID))
-        let owners = games.filter { ownerID != nil && $0.pspProductID == ownerID }
+        let ownerID = SaveGameImporter.pspSaveFolderOwner(name, among: pspProductIDs)
+        let owners = ownerID.flatMap { ownersByID[$0] } ?? []
         guard let game = owners.first else {
             // Kept for when the game is added: installed under its own name, as PPSSPP looks
             // it up, with the same checks and the same replace / keep choice.
@@ -1034,12 +1099,21 @@ struct TitleIndex {
     }
 
     static let memoryCardExtensions: Set<String> = ["mcd", "mcr"]
+    private static let allROMExtensions: Set<String> = Set(SystemID.allCases.flatMap(\.fileExtensions))
+    private static let bracketedRegex = try! NSRegularExpression(pattern: #"\([^)]*\)|\[[^\]]*\]"#)
+    private static let leadingArticleRegex = try! NSRegularExpression(
+        pattern: #"^\s*([^,]+?),\s*(The|A|An)\b"#,
+        options: .caseInsensitive
+    )
 
     private var exact: [String: [LibraryGame]] = [:]
     private var folded: [String: [LibraryGame]] = [:]
     private var titles: [String: [LibraryGame]] = [:]
 
     init(games: [LibraryGame]) {
+        exact.reserveCapacity(games.count)
+        folded.reserveCapacity(games.count)
+        titles.reserveCapacity(games.count)
         for game in games {
             let base = SaveGameImporter.romBasename(for: game)
             exact[base, default: []].append(game)
@@ -1052,14 +1126,16 @@ struct TitleIndex {
     func games(named saveBase: String, tier: Tier, saveExtension: String) -> [LibraryGame] {
         var bases = [saveBase]
         // "Zelda.gba.sav" (some apps keep the ROM extension).
-        let inner = (saveBase as NSString).pathExtension.lowercased()
-        if !inner.isEmpty, SystemID.allCases.contains(where: { $0.fileExtensions.contains(inner) }) {
-            bases.append((saveBase as NSString).deletingPathExtension)
+        if saveBase.contains(".") {
+            let inner = (saveBase as NSString).pathExtension.lowercased()
+            if !inner.isEmpty, Self.allROMExtensions.contains(inner) {
+                bases.append((saveBase as NSString).deletingPathExtension)
+            }
         }
         // DuckStation names per-game memory cards "<title>_1.mcd" (card 1). Only the bare
         // title is tried: "Crash_1" must not fall through to a game called "Crash 1".
-        if Self.memoryCardExtensions.contains(saveExtension), let range = saveBase.range(of: #"_1$"#, options: .regularExpression) {
-            bases = [String(saveBase[..<range.lowerBound])]
+        if Self.memoryCardExtensions.contains(saveExtension), saveBase.hasSuffix("_1") {
+            bases = [String(saveBase.dropLast(2))]
         }
         var seen = Set<UUID>()
         var found: [LibraryGame] = []
@@ -1081,19 +1157,60 @@ struct TitleIndex {
 
     /// "Legend of Zelda, The - A Link to the Past (USA) [!]" → "the legend of zelda a link to the past".
     static func normalizedTitle(_ name: String) -> String {
-        var text = name.replacingOccurrences(of: #"\([^)]*\)|\[[^\]]*\]"#, with: " ", options: .regularExpression)
+        var text = name
+        if text.utf8.contains(where: { $0 == 0x28 || $0 == 0x5B }) { // '(' or '['
+            text = bracketedRegex.stringByReplacingMatches(
+                in: text,
+                range: NSRange(text.startIndex..., in: text),
+                withTemplate: " "
+            )
+        }
         // No-Intro moves a leading article back ("Legend of Zelda, The - …").
-        text = text.replacingOccurrences(
-            of: #"^\s*([^,]+?),\s*(The|A|An)\b"#,
-            with: "$2 $1",
-            options: [.regularExpression, .caseInsensitive]
-        )
+        if text.utf8.contains(0x2C) { // ','
+            text = leadingArticleRegex.stringByReplacingMatches(
+                in: text,
+                range: NSRange(text.startIndex..., in: text),
+                withTemplate: "$2 $1"
+            )
+        }
+        // Fast path for ASCII titles (no diacritics or fullwidth characters): one UTF-8 pass
+        // instead of ICU folding + CharacterSet word splitting.
+        if let ascii = normalizeASCII(text) {
+            return ascii
+        }
         text = text.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil)
         text = text.replacingOccurrences(of: "&", with: " and ")
         return text
             .components(separatedBy: CharacterSet.alphanumerics.inverted)
             .filter { !$0.isEmpty }
             .joined(separator: " ")
+    }
+
+    private static func normalizeASCII(_ text: String) -> String? {
+        var out: [UInt8] = []
+        out.reserveCapacity(text.utf8.count)
+        var needSpace = false
+        for byte in text.utf8 {
+            if byte >= 0x80 { return nil }
+            if (byte >= 0x30 && byte <= 0x39) || (byte >= 0x61 && byte <= 0x7A) {
+                if needSpace && !out.isEmpty { out.append(0x20) }
+                needSpace = false
+                out.append(byte)
+            } else if byte >= 0x41 && byte <= 0x5A {
+                if needSpace && !out.isEmpty { out.append(0x20) }
+                needSpace = false
+                out.append(byte | 0x20)
+            } else if byte == 0x26 { // '&' -> " and "
+                if !out.isEmpty { out.append(0x20) }
+                out.append(0x61) // 'a'
+                out.append(0x6E) // 'n'
+                out.append(0x64) // 'd'
+                needSpace = true
+            } else {
+                needSpace = true
+            }
+        }
+        return String(decoding: out, as: UTF8.self)
     }
 }
 
@@ -1190,6 +1307,12 @@ public final class ImportCancellation: @unchecked Sendable {
 /// its accessor has ended (`body` checks the same flag in its loops, so that's soon). No lock
 /// is held while it does I/O.
 enum CoordinatedRead {
+    private static let queue: OperationQueue = {
+        let q = OperationQueue()
+        q.name = "RetroPlay.CoordinatedRead"
+        return q
+    }()
+
     private final class Outcome<T>: @unchecked Sendable {
         let lock = NSLock()
         var value: Result<T, Error>?
@@ -1205,7 +1328,7 @@ enum CoordinatedRead {
         let intent = NSFileAccessIntent.readingIntent(with: url, options: options)
         let done = DispatchSemaphore(value: 0)
         let box = UncheckedBox(body)
-        coordinator.coordinate(with: [intent], queue: OperationQueue()) { [intent] error in
+        coordinator.coordinate(with: [intent], queue: queue) { [intent] error in
             let value: Result<T, Error>
             if let error {
                 value = .failure(error)
@@ -1238,6 +1361,88 @@ enum CoordinatedRead {
         outcome.lock.lock()
         defer { outcome.lock.unlock() }
         return try outcome.value!.get()
+    }
+
+    /// Coordinates short reads in batches of `batchSize` intents (one `NSFileCoordinator`
+    /// round-trip per batch instead of one per URL). If a batch fails at the coordinator level,
+    /// falls back to per-URL `run` so healthy files still succeed and failing files keep their
+    /// own error.
+    static func runBatch<T>(
+        _ urls: [URL],
+        _ cancellation: ImportCancellation = ImportCancellation(),
+        batchSize: Int = 64,
+        _ body: @escaping (URL) throws -> T
+    ) -> [Result<T, Error>] {
+        guard !urls.isEmpty else { return [] }
+        if urls.count == 1 {
+            return [Result { try run(urls[0], cancellation, body) }]
+        }
+        var results: [Result<T, Error>] = []
+        results.reserveCapacity(urls.count)
+        let box = UncheckedBox(body)
+        var start = 0
+        while start < urls.count {
+            let end = min(start + batchSize, urls.count)
+            let slice = Array(urls[start..<end])
+            start = end
+            do {
+                try cancellation.check()
+            } catch {
+                for _ in slice { results.append(.failure(error)) }
+                continue
+            }
+            let outcome = Outcome<[Result<T, Error>]>()
+            let coordinator = NSFileCoordinator(filePresenter: nil)
+            let intents = slice.map { NSFileAccessIntent.readingIntent(with: $0, options: []) }
+            let done = DispatchSemaphore(value: 0)
+            coordinator.coordinate(with: intents, queue: queue) { error in
+                let value: Result<[Result<T, Error>], Error>
+                if let error {
+                    value = .failure(error)
+                } else if cancellation.isCancelled {
+                    value = .failure(CancellationError())
+                } else {
+                    let restore = Materialization.forceOnThisThread()
+                    let batch = intents.map { intent in
+                        Result { try box.value(intent.url) }
+                    }
+                    restore()
+                    value = .success(batch)
+                }
+                outcome.lock.lock()
+                outcome.value = value
+                outcome.lock.unlock()
+                done.signal()
+            }
+            var cancelled = false
+            while done.wait(timeout: .now() + .milliseconds(50)) == .timedOut {
+                if Task.isCancelled { cancellation.cancel() }
+                if cancellation.isCancelled {
+                    coordinator.cancel()
+                    _ = done.wait(timeout: .now() + .seconds(5))
+                    cancelled = true
+                    break
+                }
+            }
+            if cancelled {
+                for _ in slice { results.append(.failure(CancellationError())) }
+                continue
+            }
+            outcome.lock.lock()
+            let batchResult = outcome.value
+            outcome.lock.unlock()
+            switch batchResult {
+            case .success(let batch):
+                results.append(contentsOf: batch)
+            case .failure(let error) where error is CancellationError:
+                for _ in slice { results.append(.failure(CancellationError())) }
+            default:
+                for url in slice {
+                    results.append(Result { try run(url, cancellation, body) })
+                }
+            }
+        }
+        return results
     }
 }
 

@@ -128,6 +128,11 @@ public struct ROMImporter: Sendable {
         if !name.isEmpty { return name }
         return base.isEmpty ? fileName : base
     }
+
+    /// Whether `displayName(fromFileName:)` could change a file base name (already without its extension).
+    static func titleMayChange(_ base: String) -> Bool {
+        TitleCleanup.mayChange(base)
+    }
 }
 
 /// `displayName(fromFileName:)`'s patterns, compiled once.
@@ -136,14 +141,44 @@ private enum TitleCleanup {
     static let productID = try! NSRegularExpression(pattern: #"(?i)\b[A-Z]{4}[-_ ]?\d{5}\b"#)
     static let whitespace = try! NSRegularExpression(pattern: #"\s+"#)
 
-    /// Whether any step below could change `base`: one pass over its characters, so a clean
-    /// name (most of them) skips the rest.
+    /// Whether any step below could change `base`: one pass over UTF-8 bytes for ASCII
+    /// strings (falling back to Unicode scalars when any non-ASCII byte appears), so a clean
+    /// name (most of them) skips the rest without ICU property lookups.
     static func mayChange(_ base: String) -> Bool {
-        let scalars = base.unicodeScalars
-        if let first = scalars.first, let last = scalars.last,
-           first == " " || first == "-" || last == " " || last == "-" {
+        let utf8 = base.utf8
+        guard let first = utf8.first, let last = utf8.last else { return false }
+        if first == 0x20 || first == 0x2D || last == 0x20 || last == 0x2D {
             return true
         }
+        var digits = 0
+        var previousSpace = false
+        for byte in utf8 {
+            if byte >= 0x80 {
+                return mayChangeUnicode(base)
+            }
+            switch byte {
+            case 0x5F, 0x28, 0x5B, 0x2C: // '_', '(', '[', ','
+                return true
+            case 0x20: // ' '
+                if previousSpace { return true }
+                previousSpace = true
+                digits = 0
+            case 0x09...0x0D: // ASCII whitespace (\t, \n, \v, \f, \r)
+                return true
+            case 0x30...0x39: // '0'...'9'
+                previousSpace = false
+                digits += 1
+                if digits >= 5 { return true }
+            default:
+                previousSpace = false
+                digits = 0
+            }
+        }
+        return false
+    }
+
+    private static func mayChangeUnicode(_ base: String) -> Bool {
+        let scalars = base.unicodeScalars
         var digits = 0
         var previousSpace = false
         for scalar in scalars {

@@ -290,18 +290,61 @@ public struct SavePaths: Sendable {
 
     /// Older builds kept GBA battery saves next to the ROM (`Games/<rom>.sav`); drivers now
     /// read `Saves/<rom>.sav`. Moves each one unless the new location already has a save.
+    /// Walks `Games/` with POSIX `opendir`/`readdir` so a 2,000-game library with no `.sav`
+    /// files skips allocating 2,000 `URL`s on the main thread at launch.
     private func migrateROMAdjacentSaves(fileManager: FileManager) throws {
-        guard let walker = fileManager.enumerator(at: gamesDirectory, includingPropertiesForKeys: nil) else {
-            return
-        }
-        let gamesPath = gamesDirectory.standardizedFileURL.path + "/"
-        for case let url as URL in walker where url.pathExtension.lowercased() == "sav" {
-            let path = url.standardizedFileURL.path
-            guard path.hasPrefix(gamesPath) else { continue }
-            let dest = sramURL(forRelativeROMPath: String(path.dropFirst(gamesPath.count)))
+        var savRelativePaths: [String] = []
+        collectROMAdjacentSaves(in: gamesDirectory.path, prefix: "", into: &savRelativePaths)
+        for relative in savRelativePaths {
+            let source = gamesDirectory.appendingPathComponent(relative)
+            let dest = sramURL(forRelativeROMPath: relative)
             guard !fileManager.fileExists(atPath: dest.path) else { continue }
             try fileManager.createDirectory(at: dest.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try fileManager.moveItem(at: url, to: dest)
+            try fileManager.moveItem(at: source, to: dest)
+        }
+    }
+
+    private func collectROMAdjacentSaves(in directoryPath: String, prefix: String, into found: inout [String]) {
+        guard let dir = opendir(directoryPath) else { return }
+        defer { closedir(dir) }
+        while let entry = readdir(dir) {
+            let isDotOrDotDot = withUnsafePointer(to: entry.pointee.d_name) { ptr -> Bool in
+                let c = UnsafeRawPointer(ptr).assumingMemoryBound(to: CChar.self)
+                return c[0] == 0x2E && (c[1] == 0 || (c[1] == 0x2E && c[2] == 0))
+            }
+            if isDotOrDotDot { continue }
+            let dType = entry.pointee.d_type
+            let nameLen = Int(entry.pointee.d_namlen)
+            let isSav = nameLen >= 4 && withUnsafePointer(to: entry.pointee.d_name) { ptr -> Bool in
+                let c = UnsafeRawPointer(ptr).assumingMemoryBound(to: UInt8.self)
+                let i = nameLen - 4
+                return c[i] == 0x2E
+                    && (c[i + 1] | 0x20) == 0x73 // 's'
+                    && (c[i + 2] | 0x20) == 0x61 // 'a'
+                    && (c[i + 3] | 0x20) == 0x76 // 'v'
+            }
+            let isDir: Bool
+            if dType == DT_DIR {
+                isDir = true
+            } else if dType == DT_UNKNOWN {
+                let name = withUnsafePointer(to: entry.pointee.d_name) { ptr -> String in
+                    String(cString: UnsafeRawPointer(ptr).assumingMemoryBound(to: CChar.self))
+                }
+                var st = stat()
+                isDir = lstat(directoryPath + "/" + name, &st) == 0 && (st.st_mode & S_IFMT) == S_IFDIR
+            } else {
+                isDir = false
+            }
+            if !isSav && !isDir { continue }
+            let name = withUnsafePointer(to: entry.pointee.d_name) { ptr -> String in
+                String(cString: UnsafeRawPointer(ptr).assumingMemoryBound(to: CChar.self))
+            }
+            let relative = prefix.isEmpty ? name : "\(prefix)/\(name)"
+            if isDir {
+                collectROMAdjacentSaves(in: directoryPath + "/" + name, prefix: relative, into: &found)
+            } else if isSav {
+                found.append(relative)
+            }
         }
     }
 
