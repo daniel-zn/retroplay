@@ -20,9 +20,8 @@ The app target links the local `App/` Swift package (`RetroPlayCore`, `RetroPlay
 bridging header `AppHost/Supporting/RetroPlay-Bridging-Header.h`. `RetroPlayMacApp.init` registers
 every driver at launch.
 
-Tests: `xcodebuild test -project RetroPlay.xcodeproj -scheme RetroPlay -destination "platform=iOS Simulator,id=$MERCURIUS_SIM"`
-inside a `sim-retroplay` turn (MERCURIUS_SIM is the UDID of the Simulator the turn is leased; mercurius-agent
-docs/RESOURCES.md "The shared Simulators"), or `id=<udid>` / `name=<device>` by hand. `Scripts/app-tests.sh` does this.
+Tests: `xcodebuild test -project RetroPlay.xcodeproj -scheme RetroPlay -destination "platform=iOS Simulator,name=iPhone 17 Pro Max"`
+(or `id=<udid>`). `Scripts/app-tests.sh` wraps this.
 
 ## Save states and fast-forward
 

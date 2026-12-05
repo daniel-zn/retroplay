@@ -14,10 +14,8 @@ this folder holds what makes them again.
 | `source/YoureGone-Regular.otf` | The original, unchanged (`Youre Gone.otf` from you-re-gone.zip, 1001fonts.com; SHA-256 `1e1a01c9…070f7066d`). |
 | `source/YoureGone-Italic.otf` | The original italic, unchanged (`Youre Gone It.otf` from the same archive; SHA-256 `dbba476d…70dcf5060`). |
 | `build.py` | Makes the thin font from the original (by default into `AppHost/Supporting/`). Family "You're Gone Thin", PostScript `YoureGoneThin-Regular` / `YoureGoneThin-Italic`, weight 300; the italic is the same family's style "Italic", with the original italic's slant. |
-| `validate.py` | Checks a build against the original (below). |
-| `build.sh` | Builds both styles into `AppHost/Supporting/`, validates them and draws the previews. |
-| `preview.py` | Draws the previews into `preview/` (not committed): `specimen.png`, original vs thin; `overlay.png` / `overlay-italic.png`, each thin glyph over its original. |
-| `requirements.txt` | The Python packages the scripts use. |
+| `build.sh` | Builds both styles into `AppHost/Supporting/`. |
+| `requirements.txt` | The Python packages `build.py` uses. |
 | `LICENSE` | CC0, with the original's license record and Ray Larabie's credit (the same text as `AppHost/Supporting/YoureGoneThin-LICENSE.txt`). |
 
 ## What changed, and how
@@ -51,24 +49,11 @@ Three strokes were tried: −18 (~9%), −26 (~13%) and −34
 (B, 8, @, %) are clearly more open at body sizes. −18 is hard to tell from the original; −34
 starts to look like a different weight.
 
-## Checks (`validate.py`)
-
-A build fails unless fontTools opens it and decompiles every table; it maps exactly the
-original's characters to the same glyphs and has exactly its glyphs (269); its names are its
-own (family, full and PostScript name all differ from the original's) with the CC0 notice kept;
-vertical metrics are unchanged; and every glyph is clean: the same number of contours as the
-original (no counter closed or split), no open, self-crossing or reversed outline (FontForge's
-validation), within the line and on the original's baseline and cap height, narrower than the
-original (marks keep zero width) and lighter.
-
 ## Rebuilding
 
-On a Linux or macOS machine with Python 3, fontTools, skia-pathops, Pillow and FontForge's Python
-module (Debian: `python3-fonttools python3-fontforge python3-pil`, then `pip install skia-pathops`
-in a venv made with `--system-site-packages`; elsewhere `pip install -r requirements.txt` plus
-FontForge):
+On a Linux or macOS machine with Python 3, fontTools, and skia-pathops (`pip install -r requirements.txt`):
 
-    ./build.sh                              # both styles into AppHost/Supporting, validated, previews
+    ./build.sh                              # both styles into AppHost/Supporting
     git status ../../../AppHost/Supporting  # no change: the build makes the same bytes
     python3 -I build.py --stroke -30 --out /tmp/try.otf   # another weight
     python3 -I build.py --style Italic                    # just the italic
