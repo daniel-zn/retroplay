@@ -19,14 +19,11 @@ public protocol EmulatorCore: AnyObject, Sendable {
     func stop()
     /// `stop()`, returning once teardown (and its final battery-save flush) has finished.
     func stopAndWait() async
-    func reset()
 
     /// Latest held input. Cheap and thread-safe; call on every change.
     func setInput(_ input: EmulatorInputState)
 
     var supportsSaveState: Bool { get }
-    var supportsReset: Bool { get }
-    var supportsFastForward: Bool { get }
     func setFastForward(_ enabled: Bool)
     func setAudio(enabled: Bool, respectSilentSwitch: Bool)
 
@@ -40,35 +37,23 @@ public protocol EmulatorCore: AnyObject, Sendable {
 
 public enum EmulatorCoreError: Error, Sendable, LocalizedError {
     case notImplemented(String)
-    case unsupportedSystem(SystemID)
     case romLoadFailed(String)
     case notRunning
 
     public var errorDescription: String? {
         switch self {
         case .notImplemented(let message): return message
-        case .unsupportedSystem(let system): return "Unsupported system: \(system.displayName)"
         case .romLoadFailed(let message): return message
         case .notRunning: return "The game is not running."
         }
     }
 }
 
-/// Registry of default core names per system.
+/// Which system a game file belongs to.
 public enum SystemRegistry {
-    public static func defaultCoreName(for system: SystemID) -> String {
-        system.defaultCoreName
-    }
-
     public static func system(forFileExtension ext: String) -> SystemID? {
         let normalized = ext.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
         return SystemID.allCases.first { $0.fileExtensions.contains(normalized) }
-    }
-}
-
-public enum CoreFactory {
-    public static func makeCore(for system: SystemID) -> any EmulatorCore {
-        NativeEmulatorCore(systemID: system)
     }
 }
 
@@ -95,10 +80,9 @@ public final class NativeEmulatorCore: EmulatorCore, @unchecked Sendable {
         return loadedSession
     }
 
-    /// Capabilities, published after a successful load (read from any thread).
+    /// Published after a successful load (read from any thread).
     private let capabilityLock = NSLock()
     private var _supportsSaveState = false
-    private var _supportsReset = false
 
     public init(systemID: SystemID) {
         self.systemID = systemID
@@ -109,14 +93,6 @@ public final class NativeEmulatorCore: EmulatorCore, @unchecked Sendable {
         defer { capabilityLock.unlock() }
         return _supportsSaveState
     }
-
-    public var supportsReset: Bool {
-        capabilityLock.lock()
-        defer { capabilityLock.unlock() }
-        return _supportsReset
-    }
-
-    public var supportsFastForward: Bool { true }
 
     public func loadROM(at url: URL, saves: SavePaths) async throws {
         let ext = url.pathExtension.lowercased()
@@ -132,7 +108,7 @@ public final class NativeEmulatorCore: EmulatorCore, @unchecked Sendable {
         }
         try? saves.ensureDirectories()
 
-        let caps: Capabilities = try await thread.perform { [self] in
+        let saveStates: Bool = try await thread.perform { [self] in
             // One game at a time: whatever is still loaded (this core's previous game, or
             // another core whose stop() has not run yet) finishes tearing down first.
             thread.evictResident()
@@ -147,12 +123,9 @@ public final class NativeEmulatorCore: EmulatorCore, @unchecked Sendable {
             let session = EmulationSession(driver: driver, video: video, input: input)
             thread.makeResident(session)
             loadedSession = session
-            return Capabilities(saveStates: driver.supportsSaveStates, reset: driver.supportsReset)
+            return driver.supportsSaveStates
         }
-        capabilityLock.withLock {
-            _supportsSaveState = caps.saveStates
-            _supportsReset = caps.reset
-        }
+        capabilityLock.withLock { _supportsSaveState = saveStates }
     }
 
     public func start() {
@@ -184,14 +157,6 @@ public final class NativeEmulatorCore: EmulatorCore, @unchecked Sendable {
         stop()
         // The emulation thread runs work in FIFO order, so this returns after the teardown.
         _ = try? await thread.perform {}
-    }
-
-    public func reset() {
-        thread.enqueue { [self] in
-            guard let session, session.driver.supportsReset else { return }
-            session.driver.reset()
-            session.resetClock()
-        }
     }
 
     public func setInput(_ input: EmulatorInputState) {
@@ -251,10 +216,5 @@ public final class NativeEmulatorCore: EmulatorCore, @unchecked Sendable {
 
     public func hadRuntimeError() async -> Bool {
         (try? await thread.perform { [self] in session?.driver.hadRuntimeError ?? false }) ?? false
-    }
-
-    private struct Capabilities: Sendable {
-        let saveStates: Bool
-        let reset: Bool
     }
 }

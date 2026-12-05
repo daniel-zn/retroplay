@@ -246,7 +246,7 @@ Upstream tracks IR-specific instability separately from JIT ([issue #15670](http
 ### M2 — **N64 (mupen64plus-next)** + **NDS (melonDS)**
 
 - Second and third P0 systems.
-- **Scaffolding (landed):** Swift hosts, native registries, portrait pads, Vendor Mac docs/scripts; CoreFactory returns real core classes.
+- **Scaffolding (landed):** Swift hosts, native registries, portrait pads, Vendor Mac docs/scripts; PlayView makes a `NativeEmulatorCore` per system.
 - Box art hook (user art + optional open DB — no piracy catalog).
 - Save states, fast-forward, per-game recent (gated until native OK).
 - TestFlight checklist + 4.7 compliance notes.

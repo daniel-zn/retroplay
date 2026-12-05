@@ -22,7 +22,6 @@ public final class MGBANativeDriver: NativeEmulatorDriver {
     }
 
     public var supportsSaveStates: Bool { true }
-    public var supportsReset: Bool { true }
 
     public func load(romURL url: URL, saves: SavePaths) throws {
         tearDown()
@@ -81,11 +80,6 @@ public final class MGBANativeDriver: NativeEmulatorDriver {
     public func setInput(_ input: EmulatorInputState) {
         guard let core else { return }
         core.pointee.setKeys(core, input.buttons & 0x3FF)
-    }
-
-    public func reset() {
-        guard let core else { return }
-        core.pointee.reset(core)
     }
 
     public func runFrame() {

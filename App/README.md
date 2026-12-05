@@ -9,7 +9,7 @@ App/
   Sources/
     RetroPlayCore/
       SystemID.swift                # the nine systems + aspect, refresh rate
-      EmulatorCore.swift            # EmulatorCore protocol, NativeEmulatorCore, CoreFactory
+      EmulatorCore.swift            # EmulatorCore protocol, NativeEmulatorCore
       LibraryStore.swift            # Documents/library.json + Documents/ROMs copies
       SaveStateStore.swift          # Documents/Saves/<system>/<game>/ (quick.state, battery saves)
       Play/
