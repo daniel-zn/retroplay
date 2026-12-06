@@ -471,7 +471,7 @@ final class UIStatePropertyTests: XCTestCase {
             let hasCore = g.bool()
             let supports = g.bool()
             let hasHistory = g.bool()
-            let core: RecordingCore? = hasCore ? RecordingCore(supportsSaveState: supports) : nil
+            let core: RecordingCore? = hasCore ? { let c = RecordingCore(); c.supportsSaveState = supports; return c }() : nil
             let context = PlayLoad.Context(core: core, saveBusy: saveBusy, system: .gba, gameID: UUID())
             let rejection = PlayLoad.rejection(command, context: context, hasSaves: hasHistory)
             if rejection == nil {

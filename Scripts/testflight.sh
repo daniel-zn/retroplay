@@ -8,8 +8,7 @@
 # .p8 file at ~/.appstoreconnect/private_keys/AuthKey_<id>.p8. The archive signs automatically with
 # the key (development); the export signs manually, because an App Manager key can't use
 # cloud-managed distribution certificates. It needs an "Apple Distribution" identity in the login
-# keychain and the App Store profile "RetroPlay App Store" installed (`asc.py docs/app-store/listing.toml profile` makes
-# and installs it; it expires with the certificate, then run that again).
+# keychain and the App Store provisioning profile "RetroPlay App Store" installed.
 # Run it in a logged-in session: the login keychain is locked elsewhere (e.g. over SSH).
 # The prebuilt cores must be in App/Vendor/Output and the core sources next to the repository
 # (App/Vendor/SOURCES.md), as for any build.

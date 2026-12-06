@@ -232,7 +232,7 @@ final class PSPProductIDPropertyTests: XCTestCase {
             if g.bool(0.75) {
                 let rawID = Self.discID(&g)
                 let title = g.bool(0.7) ? g.string(1...18, from: "ABCDEF abcdef 0123456789:-'é漢字") : ""
-                sfo = Self.makeParamSFO(entries: [("DISC_ID", rawID), ("TITLE", title)])
+                sfo = DiscImageFixtures.makeParamSFO(entries: [("DISC_ID", rawID), ("TITLE", title)])
             } else {
                 // Corrupt / truncated / random bytes
                 sfo = Data(g.bytes(g.int(0...128)))
@@ -246,43 +246,6 @@ final class PSPProductIDPropertyTests: XCTestCase {
             XCTAssertEqual(PSPParamSFO.discID(from: slice), PSPParamSFO.discID(from: sfo), "D9: discID differs on slice")
             XCTAssertEqual(PSPParamSFO.title(from: slice), PSPParamSFO.title(from: sfo), "D9: title differs on slice")
         }
-    }
-
-    private static func makeParamSFO(entries: [(String, String)]) -> Data {
-        var keyTable = Data()
-        var dataTable = Data()
-        var keyOffsets: [UInt16] = []
-        var dataOffsets: [UInt32] = []
-        var dataLengths: [UInt32] = []
-        for (k, v) in entries {
-            keyOffsets.append(UInt16(keyTable.count))
-            keyTable.append(Data((k + "\0").utf8))
-            dataOffsets.append(UInt32(dataTable.count))
-            let vData = Data((v + "\0").utf8)
-            dataLengths.append(UInt32(vData.count))
-            dataTable.append(vData)
-        }
-        let headerSize = 20
-        let indexTableSize = entries.count * 16
-        let keyTableOffset = headerSize + indexTableSize
-        let dataTableOffset = keyTableOffset + keyTable.count
-
-        var out = Data()
-        out.append(u32LE(0x46535000))
-        out.append(u32LE(0x00000101))
-        out.append(u32LE(UInt32(keyTableOffset)))
-        out.append(u32LE(UInt32(dataTableOffset)))
-        out.append(u32LE(UInt32(entries.count)))
-        for i in 0..<entries.count {
-            out.append(withUnsafeBytes(of: keyOffsets[i].littleEndian) { Data($0) })
-            out.append(withUnsafeBytes(of: UInt16(4).littleEndian) { Data($0) })
-            out.append(u32LE(dataLengths[i]))
-            out.append(u32LE(dataLengths[i]))
-            out.append(u32LE(dataOffsets[i]))
-        }
-        out.append(keyTable)
-        out.append(dataTable)
-        return out
     }
 
     // MARK: - Generators

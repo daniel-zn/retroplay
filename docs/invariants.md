@@ -40,7 +40,7 @@ before the fix and prints the counterexample.
 |---|---|---|---|
 | T1 | Only the emulation thread calls into a core. | **proved** | `EmulationThread.swift:14`: one FIFO thread; every core call goes through `run`/`sync`. |
 | T2 | A game's teardown finishes before the next game loads. | **proved** | `evictResident` runs first on the same FIFO thread before each load; `PlaySession.reboot` awaits `oldCore?.stopAndWait()` before starting the replacement (`PlaySession.swift`). |
-| T3 | Every continuation is resumed exactly once. | **proved** | Each `withCheckedContinuation` site resumes on all paths. `SaveStateLoader`'s `CancellationError` catch is unreachable. |
+| T3 | Every continuation is resumed exactly once. | **proved** | Each `withCheckedContinuation` site resumes on all paths. `PlayLoad.loadState`'s `CancellationError` catch is unreachable. |
 | T4 | At most one quick-save write is in flight, and only while `busy` is held. | **fixed** | Import and Quit set `busy` after awaiting `hadRuntimeError()`, so the two could interleave. Now they claim `busy` before the await (`PlaySession.swift`), and `writeQuickSave` asserts `busy`. Model: `play_save_writers.py`. Test: `PlaySessionStateMachinePropertyTests.testPlaySessionStateMachineHoldsAllInvariants`. |
 | T5 | No save is written while auto-resume is still pending. | **proved** | Every writer checks `!autoResumePending` in the same main-actor step that sets `busy` (`PlaySession.swift`). Test: `PlaySessionStateMachinePropertyTests.testN64NeverOverwritesSlotZeroBeforeAutoResumeLands`. |
 | T6 | Ticks run only while started and not paused; calls after stop do nothing; a double stop is safe. | **proved** | Guarded flags on the emulation thread. |

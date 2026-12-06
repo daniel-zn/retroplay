@@ -1,5 +1,4 @@
 # RetroPlay: App Store listing (en-US), kept current for each version.
-# Checked and uploaded with `asc.py docs/app-store/listing.toml check|listing|shots|profile`.
 # Trademarks appear only as compatibility notes, never as keywords (App Review guideline 2.3.7).
 #
 # Age rating 4+ (`agerating`: none apply): the app has no objectionable content, ads, chat, web browsing or

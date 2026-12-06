@@ -216,7 +216,7 @@ private final class SaveWorld {
         if !fresh {
             status = await AutoResumeLoader.apply(
                 core: core, system: system, gameID: gameID, paths: paths, fileManager: files,
-                resumeAfterLoad: false, notBefore: FreshBoot.importDate(gameID, paths: paths)
+                notBefore: FreshBoot.importDate(gameID, paths: paths)
             )
         }
         let loaded = status == .loaded ? core.loaded : nil
