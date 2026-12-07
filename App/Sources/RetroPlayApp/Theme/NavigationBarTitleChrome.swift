@@ -80,17 +80,15 @@ enum RetroPlayNavigationBarChrome {
             copy.largeSubtitleTextAttributes[.font] = largeSubtitleFont
             return copy
         }
-        let slots: [(ReferenceWritableKeyPath<UINavigationItem, UINavigationBarAppearance?>, KeyPath<UINavigationBar, UINavigationBarAppearance?>)] = [
-            (\.standardAppearance, \.standardAppearance),
-            (\.scrollEdgeAppearance, \.scrollEdgeAppearance),
-            (\.compactAppearance, \.compactAppearance),
-            (\.compactScrollEdgeAppearance, \.compactScrollEdgeAppearance),
-        ]
-        for (itemPath, barPath) in slots {
-            if let updated = patched(item[keyPath: itemPath] ?? bar[keyPath: barPath]) {
-                item[keyPath: itemPath] = updated
+        func patch(_ path: ReferenceWritableKeyPath<UINavigationItem, UINavigationBarAppearance?>, fallback: UINavigationBarAppearance?) {
+            if let updated = patched(item[keyPath: path] ?? fallback) {
+                item[keyPath: path] = updated
             }
         }
+        patch(\.standardAppearance, fallback: bar.standardAppearance)
+        patch(\.scrollEdgeAppearance, fallback: bar.scrollEdgeAppearance)
+        patch(\.compactAppearance, fallback: bar.compactAppearance)
+        patch(\.compactScrollEdgeAppearance, fallback: bar.compactScrollEdgeAppearance)
     }
 
     private static func applyRecursively(in root: UIView, apply: (UINavigationBar) -> Void) {
