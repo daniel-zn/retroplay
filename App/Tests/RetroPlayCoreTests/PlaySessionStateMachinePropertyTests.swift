@@ -64,10 +64,10 @@ final class PlaySessionStateMachinePropertyTests: XCTestCase {
         var failROMLoad = false
         var failNextSave = false
         var failNextLoad = false
-        var loadROMYields = 1
-        var saveYields = 2
-        var loadYields = 1
-        var stopYields = 1
+        let loadROMYields = 1
+        let saveYields = 2
+        let loadYields = 1
+        let stopYields = 1
 
         var stateCounter = 1
         var loadedPayloads: [String] = []
@@ -85,8 +85,10 @@ final class PlaySessionStateMachinePropertyTests: XCTestCase {
 
         func loadROM(at url: URL, saves: SavePaths) async throws {
             await PlaySessionStateMachinePropertyTests.coopYield(loadROMYields)
-            if failROMLoad { throw FakeError.romLoadFailed }
-            romLoaded = true
+            try await MainActor.run {
+                if failROMLoad { throw FakeError.romLoadFailed }
+                romLoaded = true
+            }
         }
 
         func start() {
@@ -112,7 +114,7 @@ final class PlaySessionStateMachinePropertyTests: XCTestCase {
         func stopAndWait() async {
             await MainActor.run { self.stop() }
             await PlaySessionStateMachinePropertyTests.coopYield(stopYields)
-            stopAndWaitCompleted = true
+            await MainActor.run { self.stopAndWaitCompleted = true }
         }
 
         func reset() {
@@ -132,24 +134,25 @@ final class PlaySessionStateMachinePropertyTests: XCTestCase {
 
         func saveState(to url: URL) async throws {
             await MainActor.run { tracker.beginSaveWrite(core: self) }
-            defer {
-                Task { @MainActor in }
-            }
             do {
                 await PlaySessionStateMachinePropertyTests.coopYield(saveYields)
-                if failNextSave {
-                    failNextSave = false
-                    throw FakeError.saveFailed
+                let payload: String = try await MainActor.run {
+                    if failNextSave {
+                        failNextSave = false
+                        throw FakeError.saveFailed
+                    }
+                    stateCounter += 1
+                    return "STATE-\(id)-\(stateCounter)"
                 }
-                stateCounter += 1
-                let payload = "STATE-\(id)-\(stateCounter)"
                 try FileManager.default.createDirectory(
                     at: url.deletingLastPathComponent(),
                     withIntermediateDirectories: true
                 )
                 try Data(payload.utf8).write(to: url, options: .atomic)
-                savedPayloads.append(payload)
-                await MainActor.run { tracker.endSaveWrite(core: self) }
+                await MainActor.run {
+                    savedPayloads.append(payload)
+                    tracker.endSaveWrite(core: self)
+                }
             } catch {
                 await MainActor.run { tracker.endSaveWrite(core: self) }
                 throw error
@@ -160,13 +163,18 @@ final class PlaySessionStateMachinePropertyTests: XCTestCase {
             await MainActor.run { tracker.beginStateLoad(core: self) }
             do {
                 await PlaySessionStateMachinePropertyTests.coopYield(loadYields)
-                if failNextLoad {
-                    failNextLoad = false
-                    throw FakeError.loadFailed
+                try await MainActor.run {
+                    if failNextLoad {
+                        failNextLoad = false
+                        throw FakeError.loadFailed
+                    }
                 }
                 let data = try Data(contentsOf: url)
-                loadedPayloads.append(String(decoding: data, as: UTF8.self))
-                await MainActor.run { tracker.endStateLoad(core: self) }
+                let decoded = String(decoding: data, as: UTF8.self)
+                await MainActor.run {
+                    loadedPayloads.append(decoded)
+                    tracker.endStateLoad(core: self)
+                }
             } catch {
                 await MainActor.run { tracker.endStateLoad(core: self) }
                 throw error
@@ -179,7 +187,7 @@ final class PlaySessionStateMachinePropertyTests: XCTestCase {
 
         func hadRuntimeError() async -> Bool {
             await PlaySessionStateMachinePropertyTests.coopYield(1)
-            return runtimeError
+            return await MainActor.run { runtimeError }
         }
     }
 
