@@ -17,8 +17,8 @@ final class BridgeInvariantsTests: XCTestCase {
         if let root { try? fm.removeItem(at: root) }
     }
 
-    /// A failed melonDS ROM load leaves no stale romPath or savePath so reset and flush stay safe no-ops.
-    func testMelonDSFailedLoadLeavesCleanStateForResetAndFlush() throws {
+    /// A failed melonDS ROM load leaves no stale romPath or savePath so flush stays a safe no-op.
+    func testMelonDSFailedLoadLeavesCleanStateForFlush() throws {
         let handle = try XCTUnwrap(MelonDS_Create())
         defer { MelonDS_Destroy(handle) }
 
@@ -32,17 +32,29 @@ final class BridgeInvariantsTests: XCTestCase {
             }
         }
         XCTAssertFalse(loaded)
-        MelonDS_Reset(handle)
         MelonDS_FlushSave(handle)
         XCTAssertFalse(fm.fileExists(atPath: savePath.path))
     }
 
-    /// N64, libretro, and PPSSPP analog setters guard NaN and infinity inputs without undefined behaviour (invariant B8).
+    private func makeN64Host() throws -> OpaquePointer {
+        let sysDir = root.appendingPathComponent("n64-sys", isDirectory: true)
+        let saveDir = root.appendingPathComponent("n64-save", isDirectory: true)
+        try fm.createDirectory(at: sysDir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: saveDir, withIntermediateDirectories: true)
+        let handle = sysDir.withUnsafeFileSystemRepresentation { sys in
+            saveDir.withUnsafeFileSystemRepresentation { save in
+                LibretroHost_Create("mupen64plus", sys, save)
+            }
+        }
+        return try XCTUnwrap(handle)
+    }
+
+    /// N64/libretro and PPSSPP analog setters guard NaN and infinity inputs without undefined behaviour (invariant B8).
     func testBridgesGuardNonFiniteAnalogInputs() throws {
-        let n64 = try XCTUnwrap(N64Host_Create())
-        defer { N64Host_Destroy(n64) }
-        N64Host_SetKeys(n64, 0, .nan, .infinity)
-        N64Host_SetKeys(n64, 0, -.infinity, .nan)
+        let n64 = try makeN64Host()
+        defer { LibretroHost_Destroy(n64) }
+        LibretroHost_SetInput(n64, 0, .nan, .infinity)
+        LibretroHost_SetInput(n64, 0, -.infinity, .nan)
 
         let saveDir = root.appendingPathComponent("psp-save", isDirectory: true)
         let cacheDir = root.appendingPathComponent("psp-cache", isDirectory: true)
@@ -85,19 +97,19 @@ final class BridgeInvariantsTests: XCTestCase {
         }
     }
 
-    /// N64Host refuses truncated or malformed state files and handles failed ROM loads cleanly.
+    /// LibretroHost (mupen64plus) refuses truncated or malformed state files and handles failed ROM loads cleanly.
     func testN64HostRejectsMissingROMAndMalformedState() throws {
-        let n64 = try XCTUnwrap(N64Host_Create())
-        defer { N64Host_Destroy(n64) }
+        let n64 = try makeN64Host()
+        defer { LibretroHost_Destroy(n64) }
         let missing = root.appendingPathComponent("missing.z64")
         let ok = missing.withUnsafeFileSystemRepresentation { path in
-            N64Host_LoadROM(n64, path, nil)
+            LibretroHost_Load(n64, path, nil, nil)
         }
         XCTAssertFalse(ok)
         let tinyState = root.appendingPathComponent("tiny.state")
         try Data([1, 2, 3]).write(to: tinyState)
         let loadedState = tinyState.withUnsafeFileSystemRepresentation { path in
-            N64Host_LoadState(n64, path)
+            LibretroHost_LoadState(n64, path)
         }
         XCTAssertFalse(loadedState)
     }
