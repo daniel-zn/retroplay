@@ -29,25 +29,40 @@ final class AppStoreScreenshotsUITests: XCTestCase {
     }
 
     /// Drags the Cover Flow row until the game titled `title` is the middle cover (its button,
-    /// labelled "Title, System", nearest the screen's centre). The library is small, so its
-    /// cover is always on screen.
+    /// labelled "Title, System", nearest the screen's centre). Sweeps the row when `title` lies
+    /// outside Cover Flow's lazy window (e.g. under `app-tests.sh screenshots` with extra games).
     @MainActor
     private func bringToMiddle(_ app: XCUIApplication, _ title: String) -> Bool {
         XCTAssertTrue(app.descendants(matching: .any)["coverFlow.position"].waitForExistence(timeout: 30), "no Cover Flow")
         Thread.sleep(forTimeInterval: 1)
         let centre = app.windows.firstMatch.frame.midX
-        for _ in 0..<6 {
+        var direction: CGFloat = -1
+        for _ in 0..<16 {
             let covers = app.buttons.allElementsBoundByIndex.filter { $0.label.contains(", ") && $0.frame.height > 100 }
-            guard let middle = covers.min(by: { abs($0.frame.midX - centre) < abs($1.frame.midX - centre) }),
-                  let target = covers.first(where: { $0.label.lowercased().hasPrefix(title.lowercased() + ",") })
-            else { return false }
-            if target.label == middle.label { return true }
-            // Dragged the distance between their slots and held (no fling), kept on screen.
-            let from = middle.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
-            let step = max(-0.8 * centre, min(0.8 * centre, middle.frame.midX - target.frame.midX))
-            from.press(forDuration: 0.1, thenDragTo: from.withOffset(CGVector(dx: step, dy: 0)),
-                       withVelocity: .slow, thenHoldForDuration: 0.3)
-            Thread.sleep(forTimeInterval: 1.5)
+            guard let middle = covers.min(by: { abs($0.frame.midX - centre) < abs($1.frame.midX - centre) }) else {
+                return false
+            }
+            if let target = covers.first(where: { $0.label.lowercased().hasPrefix(title.lowercased() + ",") }) {
+                if target.label == middle.label { return true }
+                // Dragged the distance between their slots and held (no fling), kept on screen.
+                let from = middle.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+                let step = max(-0.8 * centre, min(0.8 * centre, middle.frame.midX - target.frame.midX))
+                from.press(forDuration: 0.1, thenDragTo: from.withOffset(CGVector(dx: step, dy: 0)),
+                           withVelocity: .slow, thenHoldForDuration: 0.3)
+                Thread.sleep(forTimeInterval: 1.5)
+            } else {
+                let y = middle.frame.midY
+                let origin = app.coordinate(withNormalizedOffset: .zero)
+                let start = origin.withOffset(CGVector(dx: centre - direction * 0.7 * centre, dy: y))
+                let end = origin.withOffset(CGVector(dx: centre + direction * 0.7 * centre, dy: y))
+                let before = middle.label
+                start.press(forDuration: 0.1, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.3)
+                Thread.sleep(forTimeInterval: 1.5)
+                let after = app.buttons.allElementsBoundByIndex
+                    .filter { $0.label.contains(", ") && $0.frame.height > 100 }
+                    .min(by: { abs($0.frame.midX - centre) < abs($1.frame.midX - centre) })?.label
+                if after == before { direction = -direction }
+            }
         }
         return false
     }
