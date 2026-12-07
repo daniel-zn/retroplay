@@ -602,12 +602,17 @@ private final class LoadRecordingCore: TestEmulatorCore, @unchecked Sendable {
     func stop() { stopCalled = true }
     func saveState(to url: URL) async throws {}
     func loadState(from url: URL) async throws {
-        loadedURL = url
-        loadStateCalled = true
-        if holdNanoseconds > 0 {
-            try await Task.sleep(nanoseconds: holdNanoseconds)
+        let hold = await MainActor.run {
+            loadedURL = url
+            loadStateCalled = true
+            return holdNanoseconds
         }
-        if let loadError { throw loadError }
+        if hold > 0 {
+            try await Task.sleep(nanoseconds: hold)
+        }
+        if let loadError = await MainActor.run(body: { self.loadError }) {
+            throw loadError
+        }
     }
     func setFastForward(_ enabled: Bool) {}
 }
