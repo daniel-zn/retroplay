@@ -160,6 +160,11 @@ Items with known counterexamples where the right user-visible behaviour is a pro
 
 ## Sanitizers (Thread Sanitizer & Address Sanitizer)
 
-Run against `RetroPlayCoreTests` and `RetroPlayHostTests` on the iOS Simulator:
+Run against `RetroPlayCoreTests` and `RetroPlayHostTests` on the iOS Simulator (passing `-enableThreadSanitizer YES` / `-enableAddressSanitizer YES` to both `build-for-testing` and `test-without-building`):
 
-- Baseline (`017d5ec`) and post-fix results are recorded here once the sanitizer runs complete.
+- **Baseline (`017d5ec`, `RetroPlayHostTests`)**: 8/8 passed under TSan and 8/8 passed under ASan, 0 sanitizer reports.
+- **Pass 2 ASan (`RetroPlayCoreTests` + `RetroPlayHostTests`)**: 576/576 `RetroPlayCoreTests` (6 skipped, 0 failures) + 12/12 `RetroPlayHostTests` (0 failures), 0 Address Sanitizer reports.
+- **Pass 2 TSan (`RetroPlayCoreTests` + `RetroPlayHostTests`)**: caught two real data races in test doubles whose `nonisolated async` `EmulatorCore` methods accessed unlocked properties from the Swift cooperative thread pool while `@MainActor` tests wrote or polled them:
+  1. `PlaySessionStateMachinePropertyTests.ProbeCore` (`loadState`/`saveState`/`loadROM`/`stopAndWait`/`hadRuntimeError` racing with main-actor flag mutations) — fixed by isolating all mutable `ProbeCore` state via `@MainActor`.
+  2. `PlayLoadCommandTests.LoadRecordingCore` (`loadState(from:)` writing `loadStateCalled` while `waitUntil` polled it on `@MainActor`) — fixed by isolating `LoadRecordingCore.loadState(from:)` state access via `@MainActor`.
+- **Pass 2 TSan re-verification (post-fix)**: 576/576 `RetroPlayCoreTests` (6 skipped, 0 failures) + 12/12 `RetroPlayHostTests` (0 failures), 0 Thread Sanitizer reports across all production and test code.
