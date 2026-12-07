@@ -146,12 +146,12 @@ public enum SaveStateStore: Sendable {
         fileManager: FileManager = .default
     ) -> Entry? {
         let dir = quickSaveDirectory(system: system, gameID: gameID, paths: paths)
-        if let pending = pendingEntry(directory: dir, fileManager: fileManager) {
+        if let pending = entry(slot: 0, url: pendingSaveURL(directory: dir), fileManager: fileManager) {
             return pending
         }
         for slot in 0..<maximumSaveCount {
-            if let entry = entryIfPresent(slot: slot, directory: dir, fileManager: fileManager) {
-                return entry
+            if let found = entry(slot: slot, url: saveURL(slot: slot, directory: dir), fileManager: fileManager) {
+                return found
             }
         }
         return nil

@@ -325,21 +325,21 @@ struct ConsolePad {
         let pad: CGFloat = 18
         let (leftCluster, rightCluster): (CGFloat, CGFloat) = switch system {
         case .gba, .atari7800:
-            large ? (156, 78 * 1.84) : (150, 74 * 1.84)
+            large ? (156, 143.52) : (150, 136.16)
         case .nds:
-            large ? (152, 60 * 2.8) : (146, 54 * 2.8)
+            large ? (152, 168) : (146, 151.2)
         // PSP's face buttons are lifted level with the D-pad (`landscapeFaceLift`): from their
         // top, half the diamond, then the D-pad's lower half, the gap and the stick.
         case .psp:
-            large ? (144 + 6 + 122, 60 * 1.4 + 72 + 6 + 122) : (136 + 6 + 108, 54 * 1.4 + 68 + 6 + 108)
+            large ? (272, 284) : (250, 257.6)
         case .n64:
-            large ? (108 + 6 + 152, 44 * 2.8 + 6 + 108 * 1.08) : (100 + 6 + 144, 40 * 2.8 + 6 + 104)
+            large ? (266, 245.84) : (250, 222)
         case .nes:
             large ? (156, 76) : (150, 70)
         case .snes, .ps1:
-            large ? (156, 60 * 2.8) : (150, 54 * 2.8)
+            large ? (156, 168) : (150, 151.2)
         case .genesis:
-            large ? (156, 78 * 0.74 * 1.9) : (150, 48 * 1.9)
+            large ? (156, 109.668) : (150, 91.2)
         }
         // Systems without shoulder buttons, and PS1's two stacked rows.
         let shoulders: CGFloat = switch system {
