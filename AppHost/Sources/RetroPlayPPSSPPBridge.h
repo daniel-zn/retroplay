@@ -55,18 +55,10 @@ bool rp_ppsspp_load_state(void *bridge, const char *path, char *errorOut, size_t
 void rp_ppsspp_save_caches(void *bridge);
 
 /// Debug builds only, for tests: the disc ID cleaning rule (writes the cleaned ID into `out`,
-/// returns its length), the loaded game's disc ID plus whether any setting that loads files from
-/// the memory stick (texture replacement or dumping, plugins, ISO dumps) is on, and restoring a
-/// companion `<discID>INSTALL` slot from a mounted disc directory.
+/// returns its length), and the loaded game's disc ID plus whether any setting that loads
+/// files from the memory stick (texture replacement or dumping, plugins, ISO dumps) is on.
 size_t rp_ppsspp_debug_clean_disc_id(const char *raw, size_t rawLength, char *out, size_t outLength);
 bool rp_ppsspp_debug_loaded_game(void *bridge, char *discID, size_t discIDLength, bool *fileLoading);
-bool rp_ppsspp_debug_ensure_companion_install(
-    const char *saveDir,
-    const char *discID,
-    const char *title,
-    int parentalLevel,
-    const char *discRootDir
-);
 
 #ifdef __cplusplus
 }

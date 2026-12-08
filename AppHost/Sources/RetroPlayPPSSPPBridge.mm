@@ -39,8 +39,6 @@
 #include "Common/File/FileUtil.h"
 #include "Common/File/VFS/VFS.h"
 #include "Core/ELF/ParamSFO.h"
-#include "Core/FileSystems/DirectoryFileSystem.h"
-#include "Core/FileSystems/MetaFileSystem.h"
 #include "GPU/Vulkan/GPU_Vulkan.h"
 #include <atomic>
 #include <cmath>
@@ -365,171 +363,6 @@ void hardwareFrame(BridgeState *bridge, Work &&work, bool runEmulation) {
 }
 }  // namespace
 
-namespace {
-/// LittleBigPlanet PSP splits its savedata across two mandatory slots: `<discID>PROFILE` (the
-/// player's progress) and `<discID>INSTALL` (a verbatim copy of `disc0:/PSP_GAME/USRDIR/archives/gui.arc`
-/// plus a standard `PARAM.SFO`). On startup the game lists `<discID>*`; if `PROFILE` exists without
-/// `INSTALL` — the normal case when importing a player's backed-up profile — the game deletes
-/// `PROFILE` and recreates both slots from scratch.
-///
-/// Restoring `<discID>INSTALL` from the mounted disc before the first emulated instruction runs
-/// lets the game keep and load the imported profile untouched. Returns true when `<discID>INSTALL`
-/// was created or repaired, false when nothing was needed or on error (never modifies `PROFILE`).
-bool ensureLittleBigPlanetInstallData(
-    IFileSystem &discFS,
-    const Path &saveDir,
-    const std::string &discID,
-    const std::string &discTitle,
-    int parentalLevel
-) {
-    if (discID.empty() || cleanDiscID(discID) != discID) return false;
-
-    const Path savedataDir = saveDir / "PSP" / "SAVEDATA";
-    const Path profileDir = savedataDir / (discID + "PROFILE");
-    if (!File::Exists(profileDir / "PARAM.SFO") || !File::Exists(profileDir / "LBPKEY.BIN")) {
-        return false;
-    }
-
-    static constexpr const char *kDiscGuiArcPath = "disc0:/PSP_GAME/USRDIR/archives/gui.arc";
-    const PSPFileInfo discGui = discFS.GetFileInfo(kDiscGuiArcPath);
-    if (!discGui.exists || discGui.type != FILETYPE_NORMAL || discGui.size <= 0) {
-        return false;
-    }
-    const uint64_t expectedSize = static_cast<uint64_t>(discGui.size);
-
-    const Path installDir = savedataDir / (discID + "INSTALL");
-    const Path installedSfo = installDir / "PARAM.SFO";
-    const Path installedGui = installDir / "GUI.ARC";
-    if (File::Exists(installedSfo) && !File::IsDirectory(installedSfo) &&
-        File::Exists(installedGui) && !File::IsDirectory(installedGui) &&
-        File::GetFileSize(installedGui) == expectedSize) {
-        return false;
-    }
-
-    // Stage in a hidden sibling directory (ignored by SavedataParam::GetList and RetroPlay's
-    // savedata inventory) and swap/rename atomically so an interruption never leaves a partial slot.
-    const Path stagingDir = savedataDir / (".install-" + discID + ".tmp");
-    auto cleanupStaging = [&]() {
-        if (File::IsDirectory(stagingDir)) {
-            File::DeleteDirRecursively(stagingDir);
-        } else if (File::Exists(stagingDir)) {
-            File::Delete(stagingDir);
-        }
-    };
-    cleanupStaging();
-    if (!File::CreateFullPath(stagingDir)) {
-        std::fprintf(stderr, "RetroPlay: could not create staging folder for %sINSTALL\n", discID.c_str());
-        return false;
-    }
-
-    // 1. Stream GUI.ARC from disc0: into the staging directory.
-    const int handle = discFS.OpenFile(
-        kDiscGuiArcPath,
-        static_cast<FileAccess>(FILEACCESS_READ | FILEACCESS_PPSSPP_QUIET)
-    );
-    if (handle < 0) {
-        cleanupStaging();
-        std::fprintf(stderr, "RetroPlay: could not open %s for %sINSTALL\n", kDiscGuiArcPath, discID.c_str());
-        return false;
-    }
-
-    bool copyOK = true;
-    {
-        const Path stagedGui = stagingDir / "GUI.ARC";
-        std::ofstream out(stagedGui.ToString(), std::ios::binary | std::ios::trunc);
-        if (!out) {
-            copyOK = false;
-        } else {
-            std::vector<u8> buffer(256 * 1024);
-            uint64_t totalRead = 0;
-            while (totalRead < expectedSize) {
-                const uint64_t remaining = expectedSize - totalRead;
-                const s64 toRead = static_cast<s64>(std::min<uint64_t>(buffer.size(), remaining));
-                const size_t n = discFS.ReadFile(static_cast<u32>(handle), buffer.data(), toRead);
-                if (n == 0) {
-                    copyOK = false;
-                    break;
-                }
-                out.write(reinterpret_cast<const char *>(buffer.data()), static_cast<std::streamsize>(n));
-                if (!out.good()) {
-                    copyOK = false;
-                    break;
-                }
-                totalRead += n;
-            }
-            out.flush();
-            if (!out.good() || totalRead != expectedSize) {
-                copyOK = false;
-            }
-        }
-    }
-    discFS.CloseFile(static_cast<u32>(handle));
-    if (!copyOK) {
-        cleanupStaging();
-        std::fprintf(stderr, "RetroPlay: failed copying GUI.ARC for %sINSTALL\n", discID.c_str());
-        return false;
-    }
-
-    // 2. Write a valid savedata PARAM.SFO matching what the game writes on a clean install.
-    std::string title = discTitle.empty() ? "LittleBigPlanet" : discTitle;
-    if (title.size() > 100) title.resize(100);
-    const std::string savedataTitle = title + " Installed Data";
-    const unsigned int level = parentalLevel > 0 ? static_cast<unsigned int>(parentalLevel) : 3u;
-
-    ParamSFOData sfo;
-    sfo.SetValue("CATEGORY", "MS", 4);
-    sfo.SetValue("PARENTAL_LEVEL", level, 4);
-    sfo.SetValue("SAVEDATA_DIRECTORY", discID + "INSTALL", 64);
-    sfo.SetValue("SAVEDATA_DETAIL", "Locally installed GameData", 1024);
-    sfo.SetValue("SAVEDATA_TITLE", savedataTitle, 128);
-    sfo.SetValue("TITLE", title, 128);
-    static constexpr unsigned int kFileListBytes = 99 * 32;  // SavedataParam FILE_LIST_TOTAL_SIZE
-    std::vector<u8> emptyFileList(kFileListBytes, 0);
-    std::vector<u8> emptyParams(128, 0);
-    sfo.SetValue("SAVEDATA_FILE_LIST", emptyFileList.data(), kFileListBytes, static_cast<int>(kFileListBytes));
-    sfo.SetValue("SAVEDATA_PARAMS", emptyParams.data(), 128, 128);
-
-    u8 *sfoBytes = nullptr;
-    size_t sfoSize = 0;
-    sfo.WriteSFO(&sfoBytes, &sfoSize);
-    bool sfoOK = false;
-    if (sfoBytes && sfoSize > 0) {
-        const Path stagedSfo = stagingDir / "PARAM.SFO";
-        std::ofstream out(stagedSfo.ToString(), std::ios::binary | std::ios::trunc);
-        if (out) {
-            out.write(reinterpret_cast<const char *>(sfoBytes), static_cast<std::streamsize>(sfoSize));
-            out.flush();
-            sfoOK = out.good();
-        }
-    }
-    delete[] sfoBytes;
-    if (!sfoOK) {
-        cleanupStaging();
-        std::fprintf(stderr, "RetroPlay: failed writing PARAM.SFO for %sINSTALL\n", discID.c_str());
-        return false;
-    }
-
-    // 3. Move or atomically swap into `<discID>INSTALL`.
-    if (File::Exists(installDir)) {
-        if (renamex_np(stagingDir.c_str(), installDir.c_str(), RENAME_SWAP) != 0) {
-            cleanupStaging();
-            std::fprintf(stderr, "RetroPlay: failed swapping %sINSTALL into place\n", discID.c_str());
-            return false;
-        }
-        // Staging now points to the old incomplete install folder.
-        cleanupStaging();
-    } else if (std::rename(stagingDir.c_str(), installDir.c_str()) != 0) {
-        cleanupStaging();
-        std::fprintf(stderr, "RetroPlay: failed installing %sINSTALL\n", discID.c_str());
-        return false;
-    }
-
-    std::fprintf(stderr, "RetroPlay: restored companion %sINSTALL for existing profile (%llu bytes)\n",
-                 discID.c_str(), static_cast<unsigned long long>(expectedSize));
-    return true;
-}
-}  // namespace
-
 /// PPSSPP asks for the window title (System_SetWindowTitle) right after it read the game's
 /// PARAM.SFO, before anything builds a path from the disc ID, so the ID is cleaned there.
 /// On the boot thread, while PSP_Init waits.
@@ -559,26 +392,6 @@ __attribute__((used)) bool rp_ppsspp_debug_loaded_game(void *bridgePtr, char *di
             g_Config.bEnablePlugins || g_Config.bEnableFileHandlerPlugins || g_Config.iDumpFileTypes != 0;
     }
     return true;
-}
-
-__attribute__((used)) bool rp_ppsspp_debug_ensure_companion_install(
-    const char *saveDir,
-    const char *discID,
-    const char *title,
-    int parentalLevel,
-    const char *discRootDir
-) {
-    if (!saveDir || !discID || !discRootDir) return false;
-    MetaFileSystem fs;
-    auto dirFS = std::make_shared<DirectoryFileSystem>(&fs, Path(std::string(discRootDir)));
-    fs.Mount("disc0:", dirFS);
-    return ensureLittleBigPlanetInstallData(
-        fs,
-        Path(std::string(saveDir)),
-        std::string(discID),
-        title ? std::string(title) : std::string(),
-        parentalLevel
-    );
 }
 #endif
 
@@ -673,13 +486,6 @@ bool rp_ppsspp_load(void *bridgePtr, const char *gamePath, char *errorOut, size_
         setError(errorOut, errorOutLen, "The game's disc ID wasn't checked");
         return false;
     }
-    ensureLittleBigPlanetInstallData(
-        pspFileSystem,
-        Path(bridge->saveDir),
-        discID,
-        g_paramSFO.GetValueString("TITLE"),
-        g_paramSFO.GetValueInt("PARENTAL_LEVEL")
-    );
     return true;
 }
 
