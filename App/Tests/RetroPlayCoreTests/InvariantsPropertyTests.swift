@@ -535,4 +535,235 @@ final class InvariantsPropertyTests: XCTestCase {
             }
         }
     }
+
+    // MARK: - L2: Cancelling an import after its copy finishes rolls back files and library entries
+
+    /// Cancelling any subset of a running import batch after earlier copies finish rolls back every cancelled cartridge or disc folder without leaving temp files or library rows (invariant L2).
+    @MainActor
+    func testCancellingSubsetOfRunningBatchNeverAddsCancelledJobsOrLeavesTempFiles() async throws {
+        LibraryStore.testChunkPause = 0.05
+        defer { LibraryStore.testChunkPause = 0 }
+
+        try await forAllAsync(count: 10) { g in
+            let caseRoot = root.appendingPathComponent(UUID().uuidString, isDirectory: true)
+            let inbox = caseRoot.appendingPathComponent("Inbox", isDirectory: true)
+            try fm.createDirectory(at: inbox, withIntermediateDirectories: true)
+            defer { try? fm.removeItem(at: caseRoot) }
+
+            let store = LibraryStore(fileManager: fm, documentsDirectoryURL: caseRoot)
+            let itemCount = g.int(1...4)
+            var urls: [URL] = []
+            var itemNames: [String] = []
+            for idx in 0..<itemCount {
+                if g.bool(0.35) {
+                    let folder = inbox.appendingPathComponent("disc-\(idx)", isDirectory: true)
+                    try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+                    let cueName = "Disc\(idx).cue"
+                    let binName = "Disc\(idx).bin"
+                    let cue = folder.appendingPathComponent(cueName)
+                    let bin = folder.appendingPathComponent(binName)
+                    try Data("FILE \"\(binName)\" BINARY\n  TRACK 01 MODE2/2352\n    INDEX 01 00:00:00\n".utf8).write(to: cue)
+                    try Data("track-\(idx)-\(g.int(0...9999))".utf8).write(to: bin)
+                    urls.append(contentsOf: [cue, bin])
+                    itemNames.append(cueName)
+                } else {
+                    let name = "Cart\(idx).gba"
+                    let rom = inbox.appendingPathComponent(name)
+                    try Data("rom-\(idx)-\(g.int(0...9999))".utf8).write(to: rom)
+                    urls.append(rom)
+                    itemNames.append(name)
+                }
+            }
+            // Trailing sentinel file takes long enough to copy that every earlier file has already
+            // finished copying and moved into Games/ before we trigger cancels.
+            let sentinel = inbox.appendingPathComponent("Sentinel.gba")
+            try Data(repeating: UInt8(g.int(1...250)), count: 4 << 20).write(to: sentinel)
+            urls.append(sentinel)
+
+            let task = Task { try await store.importInBackground(from: urls) }
+            let deadline = Date().addingTimeInterval(15)
+            while Date() < deadline {
+                if let s = store.imports.items.first(where: { $0.name == "Sentinel.gba" }), s.copied > 0 {
+                    break
+                }
+                await Task.yield()
+            }
+
+            var cancelledNames: [String] = []
+            var keptNames: [String] = []
+            for name in itemNames {
+                if g.bool(0.5), let item = store.imports.items.first(where: { $0.name == name }) {
+                    store.imports.cancel(item.id)
+                    cancelledNames.append(name)
+                } else {
+                    keptNames.append(name)
+                }
+            }
+            // Ensure at least one earlier item is cancelled in every case.
+            if cancelledNames.isEmpty, let first = itemNames.first,
+               let item = store.imports.items.first(where: { $0.name == first }) {
+                store.imports.cancel(item.id)
+                cancelledNames.append(first)
+                keptNames.removeAll { $0 == first }
+            }
+
+            let summary = try await task.value
+            XCTAssertEqual(summary.cancelled.sorted(), cancelledNames.sorted(), "L2: every cancelled job must report cancelled")
+            XCTAssertEqual(summary.added.count, keptNames.count + 1, "L2: only uncancelled jobs plus sentinel should be added")
+            XCTAssertEqual(store.games.count, keptNames.count + 1)
+
+            let onDisk = try fm.contentsOfDirectory(atPath: store.gamesDirectoryURL.path)
+            XCTAssertFalse(onDisk.contains { $0.hasPrefix(".importing-") }, "L2: no .importing-* temp files may remain")
+            let ownedTopLevel = Set(store.games.map { String($0.relativePath.split(separator: "/").first ?? "").lowercased() })
+            let stray = onDisk.filter { !$0.hasPrefix(".") && !ownedTopLevel.contains($0.lowercased()) }
+            XCTAssertTrue(stray.isEmpty, "L2: rolled-back files must not stay in Games/: \(stray)")
+        }
+    }
+
+    // MARK: - F12: Duplicate detection distinguishes ROM hacks and same-name different-bytes files
+
+    /// For files up to 64 MB, DuplicateIndex never skips ROM hacks patched outside the sampled head/middle/tail 64 KB windows or distinct files sharing a name and size, and always flags exact copies (invariant F12).
+    func testDuplicateCheckNeverSkipsROMHacksAndAlwaysFlagsExactCopies() throws {
+        let window = 64 * 1024
+        try forAll(count: 35) { g in
+            let caseRoot = root.appendingPathComponent(UUID().uuidString, isDirectory: true)
+            let libDir = caseRoot.appendingPathComponent("Lib", isDirectory: true)
+            let pickDir = caseRoot.appendingPathComponent("Pick", isDirectory: true)
+            try fm.createDirectory(at: libDir, withIntermediateDirectories: true)
+            try fm.createDirectory(at: pickDir, withIntermediateDirectories: true)
+            defer { try? fm.removeItem(at: caseRoot) }
+
+            // Sizes between 200 KB and 320 KB have unsampled gaps between head, middle, and tail 64 KB.
+            let size = g.int((200 * 1024)...(320 * 1024))
+            let midStart = (size - window) / 2
+            let midEnd = midStart + window
+            let tailStart = size - window
+
+            var base = Data(repeating: UInt8(g.int(0...255)), count: size)
+            for idx in stride(from: 0, to: 1024, by: 37) {
+                base[idx] = UInt8(g.int(0...255))
+            }
+            let baseURL = libDir.appendingPathComponent("Game.gba")
+            try base.write(to: baseURL)
+
+            // Patch a single byte strictly outside the head, middle, and tail 64 KB windows.
+            let patchOffset: Int
+            if g.bool(), midStart > window {
+                patchOffset = g.int(window..<midStart)
+            } else if tailStart > midEnd {
+                patchOffset = g.int(midEnd..<tailStart)
+            } else {
+                patchOffset = window
+            }
+            var hack = base
+            hack[patchOffset] ^= UInt8(g.int(1...255))
+
+            // Same-name hack (would hit both old name+size shortcut AND old sampled-only hash).
+            let sameNameHackURL = pickDir.appendingPathComponent("Game.gba")
+            try hack.write(to: sameNameHackURL)
+
+            // Exact copy under a different name.
+            let exactCopyURL = pickDir.appendingPathComponent("Copy-\(g.int(1...999)).gba")
+            try base.write(to: exactCopyURL)
+
+            let index = LibraryStore.DuplicateIndex([.init(url: baseURL)])
+            XCTAssertFalse(index.contains(sameNameHackURL), "F12: ROM hack patched at offset \(patchOffset) of \(size) must not match")
+            XCTAssertTrue(index.contains(exactCopyURL), "F12: exact byte copy must match")
+        }
+    }
+
+    // MARK: - F7: Reconcile adopts untracked .cue disc folders without deleting user folders
+
+    /// Reconciling random Games/ layouts adopts every complete untracked .cue folder with unique base names (F11), preserves unrelated and incomplete folders, sweeps .importing-* partials, and is idempotent (invariant F7).
+    @MainActor
+    func testReconcileAdoptsAllCompleteUntrackedCueFoldersWithUniqueBaseNames() async throws {
+        try await forAllAsync(count: 35) { g in
+            let caseRoot = root.appendingPathComponent(UUID().uuidString, isDirectory: true)
+            let inbox = caseRoot.appendingPathComponent("Inbox", isDirectory: true)
+            try fm.createDirectory(at: inbox, withIntermediateDirectories: true)
+            defer { try? fm.removeItem(at: caseRoot) }
+
+            let store = LibraryStore(fileManager: fm, documentsDirectoryURL: caseRoot)
+            let baseNames = ["Crash", "Spyro", "Tekken", "Metal", "Ridge"]
+
+            // Seed 0-3 existing cartridge games to create base-name collisions.
+            var existingCartCount = 0
+            for name in g.subset(baseNames).prefix(3) {
+                let rom = inbox.appendingPathComponent("\(name).gba")
+                try Data("cart-\(name)".utf8).write(to: rom)
+                _ = try store.importFiles(from: [rom])
+                existingCartCount += 1
+            }
+
+            // Drop 1-3 complete untracked .cue folders (some sharing base names with existing games).
+            let folderCount = g.int(1...3)
+            var expectedAdoptedTrackPayloads: [String] = []
+            var usedFolders = Set<String>()
+            for idx in 0..<folderCount {
+                let folderName = g.bool(0.6) ? g.pick(baseNames) : "DiscFolder\(idx)"
+                guard usedFolders.insert(folderName.lowercased()).inserted else { continue }
+                let folderURL = store.gamesDirectoryURL.appendingPathComponent(folderName, isDirectory: true)
+                try fm.createDirectory(at: folderURL, withIntermediateDirectories: true)
+
+                let trackCount = g.int(1...2)
+                var cueLines = ""
+                for t in 1...trackCount {
+                    let binName = "\(folderName) (Track \(t)).bin"
+                    let payload = "payload-\(folderName)-\(t)"
+                    try Data(payload.utf8).write(to: folderURL.appendingPathComponent(binName))
+                    expectedAdoptedTrackPayloads.append(payload)
+                    cueLines += "FILE \"\(binName)\" BINARY\n  TRACK 0\(t) MODE2/2352\n    INDEX 01 00:00:00\n"
+                }
+                let sheetName = g.bool(0.7) ? "\(folderName).cue" : "\(g.pick(baseNames)).cue"
+                try Data(cueLines.utf8).write(to: folderURL.appendingPathComponent(sheetName))
+            }
+            let expectedDiscCount = usedFolders.count
+
+            // Drop an incomplete .cue folder (missing referenced track): must NOT be adopted or deleted.
+            let incompleteDir = store.gamesDirectoryURL.appendingPathComponent("IncompleteDisc", isDirectory: true)
+            try fm.createDirectory(at: incompleteDir, withIntermediateDirectories: true)
+            let incompleteCue = incompleteDir.appendingPathComponent("Broken.cue")
+            try Data("FILE \"Missing.bin\" BINARY\n  TRACK 01 MODE2/2352\n    INDEX 01 00:00:00\n".utf8).write(to: incompleteCue)
+
+            // Drop an unrelated folder and a partial .importing-* folder.
+            let notesDir = store.gamesDirectoryURL.appendingPathComponent("UserNotes", isDirectory: true)
+            try fm.createDirectory(at: notesDir, withIntermediateDirectories: true)
+            let noteFile = notesDir.appendingPathComponent("info.txt")
+            try Data("keep".utf8).write(to: noteFile)
+
+            let partialDir = store.gamesDirectoryURL.appendingPathComponent(".importing-crash-\(UUID().uuidString)", isDirectory: true)
+            try fm.createDirectory(at: partialDir, withIntermediateDirectories: true)
+            try Data("partial".utf8).write(to: partialDir.appendingPathComponent("Half.cue"))
+
+            await store.reconcileWithGamesFolder()
+
+            XCTAssertEqual(store.games.count, existingCartCount + expectedDiscCount, "F7: every complete untracked .cue folder must be adopted")
+            let bases = store.games.map { GameArtifactCleanup.baseName(of: $0.relativePath) }
+            XCTAssertEqual(Set(bases).count, bases.count, "F7+F11: adopted games must keep unique base names")
+
+            // Every adopted disc's cue and tracks exist on disk and match their payloads.
+            var foundPayloads: [String] = []
+            for game in store.games where game.relativePath.hasSuffix(".cue") {
+                let cueURL = store.absoluteURL(for: game)
+                XCTAssertTrue(fm.fileExists(atPath: cueURL.path))
+                let dir = cueURL.deletingLastPathComponent()
+                for track in CueSheet.referencedFiles(at: cueURL) {
+                    let trackURL = dir.appendingPathComponent(track)
+                    XCTAssertTrue(fm.fileExists(atPath: trackURL.path), "F7: adopted track \(track) must remain on disk")
+                    foundPayloads.append(try String(contentsOf: trackURL, encoding: .utf8))
+                }
+            }
+            XCTAssertEqual(foundPayloads.sorted(), expectedAdoptedTrackPayloads.sorted())
+
+            // Incomplete and unrelated folders preserved; partial import swept.
+            XCTAssertTrue(fm.fileExists(atPath: incompleteCue.path), "F7: incomplete .cue folder must not be deleted")
+            XCTAssertTrue(fm.fileExists(atPath: noteFile.path), "F7: unrelated folder must not be deleted")
+            XCTAssertFalse(fm.fileExists(atPath: partialDir.path), "F7: .importing-* partial folder must be swept")
+
+            // Idempotent second reconcile.
+            let snapshot = Set(store.games.map(\.relativePath))
+            await store.reconcileWithGamesFolder()
+            XCTAssertEqual(Set(store.games.map(\.relativePath)), snapshot)
+        }
+    }
 }

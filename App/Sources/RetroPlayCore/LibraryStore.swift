@@ -406,9 +406,21 @@ public final class LibraryStore: ObservableObject {
             let staged = await Task.detached(priority: .userInitiated) {
                 Self.stage(jobs, existing: existing, paths: paths, importer: importer, control: control)
             }.value
+            // Roll back any item whose cancel/stop arrived after its copy/move finished and
+            // before commit runs on the main actor (invariant L2).
+            let finalStaged = zip(jobs, staged).map { job, item -> StagedFile in
+                guard control.cancellation(for: job).isCancelled else { return item }
+                switch item {
+                case .added:
+                    Self.rollBack([item], paths: paths)
+                    return .cancelled(job.id, job.originalName)
+                case .cancelled, .duplicate, .failed:
+                    return item
+                }
+            }
             do {
-                let summary = try self.commit(staged, plan: plan, stopped: self.imports.stopReasons)
-                for (job, item) in zip(jobs, staged) {
+                let summary = try self.commit(finalStaged, plan: plan, stopped: self.imports.stopReasons)
+                for (job, item) in zip(jobs, finalStaged) {
                     self.imports.finish(job.id, item.importState(stopped: self.imports.stopReasons[job.id]))
                 }
                 return summary
@@ -450,7 +462,6 @@ public final class LibraryStore: ObservableObject {
 
     struct ExistingFile: Sendable {
         let url: URL
-        let name: String
     }
 
     enum StagedFile: Sendable {
@@ -571,7 +582,7 @@ public final class LibraryStore: ObservableObject {
     }
 
     private func existingLibraryFiles() -> [ExistingFile] {
-        games.map { ExistingFile(url: absoluteURL(for: $0), name: ($0.relativePath as NSString).lastPathComponent) }
+        games.map { ExistingFile(url: absoluteURL(for: $0)) }
     }
 
     /// Base names (case-folded, no extension) already used by a row, a reservation, or a file in
@@ -624,14 +635,25 @@ public final class LibraryStore: ObservableObject {
         let known = DuplicateIndex(existing)
         var staged: [StagedFile] = []
         for job in jobs {
-            let result = stageFile(job, known: known, paths: paths, importer: importer, fileManager: fileManager, control: control)
+            let cancellation = control.cancellation(for: job)
+            var result = stageFile(job, known: known, paths: paths, importer: importer, fileManager: fileManager, control: control)
             if case .added(let entry, let destination) = result {
-                known.add(ExistingFile(url: destination, name: job.destinationName))
-                _ = try? covers.installFromGameFile(
-                    gameID: entry.id,
-                    fileURL: destination,
-                    system: entry.systemID
-                )
+                if cancellation.isCancelled {
+                    rollBack([result], paths: paths)
+                    result = .cancelled(job.id, job.originalName)
+                } else {
+                    _ = try? covers.installFromGameFile(
+                        gameID: entry.id,
+                        fileURL: destination,
+                        system: entry.systemID
+                    )
+                    if cancellation.isCancelled {
+                        rollBack([result], paths: paths)
+                        result = .cancelled(job.id, job.originalName)
+                    } else {
+                        known.add(ExistingFile(url: destination))
+                    }
+                }
             }
             staged.append(result)
         }
@@ -657,7 +679,9 @@ public final class LibraryStore: ObservableObject {
             // A coordinated read makes iCloud Drive (or an SMB share) fetch the file before it
             // is read; a cancel ends the read, the copy inside it, and the coordination.
             return try CoordinatedRead.run(job.source, cancellation) { source -> StagedFile in
-                if known.contains(source, originalName: job.originalName) {
+                let isDuplicate = known.contains(source, cancellation: cancellation)
+                try cancellation.check()
+                if isDuplicate {
                     return .duplicate(job.originalName)
                 }
 
@@ -674,6 +698,7 @@ public final class LibraryStore: ObservableObject {
                         try copyFile(source, to: temporary, cancellation: cancellation) {
                             control.progress(job.id, $0, total)
                         }
+                        try cancellation.check()
                         try fileManager.moveItem(at: temporary, to: destination)
                     } catch {
                         try? fileManager.removeItem(at: temporary)
@@ -682,12 +707,14 @@ public final class LibraryStore: ObservableObject {
                 }
 
                 do {
+                    try cancellation.check()
                     let entry = try importer.makeLibraryEntry(
                         originalFileName: job.originalName,
                         sandboxRelativePath: job.destinationName,
                         fileExtension: job.fileExtension,
                         sandboxFileURL: destination
                     )
+                    try cancellation.check()
                     return .added(entry, destination)
                 } catch {
                     try? fileManager.removeItem(at: destination)
@@ -727,6 +754,7 @@ public final class LibraryStore: ObservableObject {
         let temporary = folder.deletingLastPathComponent()
             .appendingPathComponent(".importing-\(UUID().uuidString)", isDirectory: true)
         do {
+            try cancellation.check()
             try fileManager.createDirectory(at: temporary, withIntermediateDirectories: true)
             try fileManager.copyItem(at: sheet, to: temporary.appendingPathComponent(destination.lastPathComponent))
             let sizes = job.companions.map { track -> Int64? in
@@ -737,6 +765,7 @@ public final class LibraryStore: ObservableObject {
             let total = sizes.contains(nil) ? nil : sizes.reduce(0) { $0 + ($1 ?? 0) }
             var before: Int64 = 0
             for (track, size) in zip(job.companions, sizes) {
+                try cancellation.check()
                 let accessed = track.startAccessingSecurityScopedResource()
                 defer { if accessed { track.stopAccessingSecurityScopedResource() } }
                 let base = before
@@ -746,6 +775,7 @@ public final class LibraryStore: ObservableObject {
                 }
                 before += size ?? 0
             }
+            try cancellation.check()
             try fileManager.moveItem(at: temporary, to: folder)
         } catch {
             try? fileManager.removeItem(at: temporary)
@@ -833,12 +863,18 @@ public final class LibraryStore: ObservableObject {
 
     // MARK: - Duplicate detection
 
-    /// The library's files by size, for the duplicate check: a pick is a duplicate when a file
-    /// of the same size has its name or the same first/last 64 KB. Each library file is measured
-    /// once per batch and its fingerprint read at most once, however many picks share its size.
-    /// (GBA and DS games come in a handful of sizes, so checking every pick against every file
-    /// re-read the same files once per pick: a 200-game batch into a 1,000-game library read
-    /// tens of thousands of fingerprints.)
+    /// Up to 64 MB (all cartridge ROMs), a sampled fingerprint match is confirmed byte-for-byte
+    /// so ROM hacks modifying only the middle of a file are never skipped as duplicates (F12).
+    /// Larger disc images rely on the sampled fingerprint so multi-GB ISOs stay fast.
+    nonisolated static let duplicateFullCompareLimit: Int64 = 64 << 20
+
+    /// The library's files by size, for the duplicate check: a pick is a duplicate only when a
+    /// library file of the same size matches its sampled fingerprint (first/middle/last 64 KB)
+    /// and, up to `duplicateFullCompareLimit`, matches byte-for-byte (invariant F12). Each library
+    /// file is measured once per batch and its fingerprint read at most once, however many picks
+    /// share its size. (GBA and DS games come in a handful of sizes, so checking every pick
+    /// against every file re-read the same files once per pick: a 200-game batch into a 1,000-game
+    /// library read tens of thousands of fingerprints.)
     /// A class: the check runs inside the coordinated read's (escaping) closure.
     final class DuplicateIndex {
         private var bySize: [Int64: [ExistingFile]] = [:]
@@ -857,12 +893,18 @@ public final class LibraryStore: ObservableObject {
             bySize[size, default: []].append(file)
         }
 
-        func contains(_ source: URL, originalName: String) -> Bool {
+        func contains(_ source: URL, cancellation: ImportCancellation? = nil) -> Bool {
             guard let size = LibraryStore.fileSize(source), let sameSize = bySize[size] else { return false }
-            if sameSize.contains(where: { $0.name == originalName }) { return true }
             guard let sourcePrint = LibraryStore.fingerprint(of: source) else { return false }
             for file in sameSize where fingerprint(of: file.url) == sourcePrint {
-                return true
+                if size <= LibraryStore.duplicateFullCompareLimit {
+                    if LibraryStore.filesEqual(source, file.url, cancellation: cancellation) {
+                        return true
+                    }
+                    if cancellation?.isCancelled == true { return false }
+                } else {
+                    return true
+                }
             }
             return false
         }
@@ -887,7 +929,7 @@ public final class LibraryStore: ObservableObject {
         return Int64(st.st_size)
     }
 
-    /// SHA-256 of the first and last 64 KB — cheap even for multi-GB ISOs.
+    /// Sampled SHA-256 of the first, middle, and last 64 KB — cheap even for multi-GB ISOs.
     nonisolated static func fingerprint(of url: URL) -> Data? {
         let window = 64 * 1024
         guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
@@ -897,6 +939,10 @@ public final class LibraryStore: ObservableObject {
             let head = try handle.read(upToCount: window) ?? Data()
             hasher.update(data: head)
             let end = try handle.seekToEnd()
+            if end > UInt64(window * 2) {
+                try handle.seek(toOffset: (end - UInt64(window)) / 2)
+                hasher.update(data: try handle.read(upToCount: window) ?? Data())
+            }
             if end > UInt64(window) {
                 try handle.seek(toOffset: end - UInt64(window))
                 hasher.update(data: try handle.read(upToCount: window) ?? Data())
@@ -904,6 +950,72 @@ public final class LibraryStore: ObservableObject {
             return Data(hasher.finalize())
         } catch {
             return nil
+        }
+    }
+
+    /// Full byte-for-byte comparison of two regular files, stopping on the first differing chunk
+    /// or cancellation. Follows symlinks (matching `fileSize` and `fingerprint`).
+    nonisolated static func filesEqual(
+        _ a: URL,
+        _ b: URL,
+        cancellation: ImportCancellation? = nil
+    ) -> Bool {
+        guard a.isFileURL, b.isFileURL else { return false }
+        var stA = stat()
+        var stB = stat()
+        let okA = a.withUnsafeFileSystemRepresentation { ptr -> Bool in
+            guard let ptr else { return false }
+            return stat(ptr, &stA) == 0
+        }
+        let okB = b.withUnsafeFileSystemRepresentation { ptr -> Bool in
+            guard let ptr else { return false }
+            return stat(ptr, &stB) == 0
+        }
+        guard okA, okB,
+              (stA.st_mode & S_IFMT) == S_IFREG,
+              (stB.st_mode & S_IFMT) == S_IFREG,
+              stA.st_size == stB.st_size
+        else { return false }
+        if stA.st_dev == stB.st_dev && stA.st_ino == stB.st_ino { return true }
+
+        guard let handleA = try? FileHandle(forReadingFrom: a),
+              let handleB = try? FileHandle(forReadingFrom: b)
+        else { return false }
+        defer {
+            try? handleA.close()
+            try? handleB.close()
+        }
+
+        func readFull(_ handle: FileHandle, count: Int) throws -> Data {
+            guard let first = try handle.read(upToCount: count), !first.isEmpty else { return Data() }
+            if first.count == count { return first }
+            var buffer = first
+            while buffer.count < count {
+                guard let part = try handle.read(upToCount: count - buffer.count), !part.isEmpty else { break }
+                buffer.append(part)
+            }
+            return buffer
+        }
+
+        enum Step { case next, equal, different }
+        let chunkSize = 256 * 1024
+        while true {
+            if cancellation?.isCancelled == true { return false }
+            let step: Step = autoreleasepool {
+                do {
+                    let chunkA = try readFull(handleA, count: chunkSize)
+                    let chunkB = try readFull(handleB, count: chunkSize)
+                    if chunkA.isEmpty && chunkB.isEmpty { return .equal }
+                    return chunkA == chunkB ? .next : .different
+                } catch {
+                    return .different
+                }
+            }
+            switch step {
+            case .next: continue
+            case .equal: return true
+            case .different: return false
+            }
         }
     }
 
@@ -939,11 +1051,9 @@ public final class LibraryStore: ObservableObject {
             let entries = await Task.detached(priority: .utility) {
                 Self.makeScannedEntries(found, paths: paths, importer: importer)
             }.value
-            for job in found {
-                reservedFileNames.remove(job.destinationName)
-            }
-            let known = Set(games.map(\.relativePath))
-            let fresh = entries.filter { !known.contains($0.relativePath) }
+            releaseReservations(found)
+            let known = Set(games.map { $0.relativePath.lowercased() })
+            let fresh = entries.filter { !known.contains($0.relativePath.lowercased()) }
             if !fresh.isEmpty {
                 games.insert(contentsOf: fresh, at: 0)
                 try? save()
@@ -958,10 +1068,18 @@ public final class LibraryStore: ObservableObject {
         }
     }
 
+    struct DiscFolderCandidate: Sendable {
+        let folder: String
+        let sheets: [String]
+    }
+
     struct GamesFolderScan: Sendable {
-        /// Top-level names no library row had at the scan (hidden files and the track files
+        /// Top-level files no library row had at the scan (hidden files and the track files
         /// a top-level .cue sheet names left out), sorted.
         var untracked: [String] = []
+        /// Untracked top-level disc folders containing one or more complete `.cue` sheets
+        /// (invariant F7), sorted by folder name then sheet name.
+        var untrackedDiscFolders: [DiscFolderCandidate] = []
         /// Every top-level name's base name, for renaming a clash.
         var onDiskBases: Set<String> = []
         var images: [(url: URL, modified: Date)] = []
@@ -979,11 +1097,53 @@ public final class LibraryStore: ObservableObject {
             .flatMap { CueSheet.referencedFiles(at: folder.appendingPathComponent($0)) }
             .map { $0.lowercased() })
         let known = Set(rows.map { $0.1.lowercased() })
-        scan.untracked = names.filter { !known.contains($0.lowercased()) && !cueTracks.contains($0.lowercased()) }.sorted()
+        let knownFolders = Set(rows.compactMap { row -> String? in
+            guard row.1.contains("/"), let top = row.1.split(separator: "/").first else { return nil }
+            return String(top).lowercased()
+        })
+        let candidates = names.filter {
+            let lower = $0.lowercased()
+            return !known.contains(lower) && !knownFolders.contains(lower) && !cueTracks.contains(lower)
+        }.sorted()
+        for name in candidates {
+            let url = folder.appendingPathComponent(name)
+            var isDir: ObjCBool = false
+            guard fileManager.fileExists(atPath: url.path, isDirectory: &isDir) else { continue }
+            if isDir.boolValue {
+                let sheets = validCueSheets(in: url, fileManager: fileManager)
+                if !sheets.isEmpty {
+                    scan.untrackedDiscFolders.append(DiscFolderCandidate(folder: name, sheets: sheets))
+                }
+            } else {
+                scan.untracked.append(name)
+            }
+        }
         scan.onDiskBases = Set(names.map { GameArtifactCleanup.baseName(of: $0) })
         scan.images = CustomCovers.imagesInGamesFolder(folder, fileManager: fileManager)
         scan.missing = Set(rows.filter { !fileManager.fileExists(atPath: paths.gameROMURL(forRelativePath: $0.1).path) }.map(\.0))
         return scan
+    }
+
+    /// `.cue` sheets inside an untracked disc folder whose referenced track files are all present
+    /// as files in the same folder, sorted by name (invariant F7).
+    nonisolated static func validCueSheets(in folderURL: URL, fileManager: FileManager) -> [String] {
+        guard let children = try? fileManager.contentsOfDirectory(atPath: folderURL.path) else { return [] }
+        let visible = children.filter { !$0.hasPrefix(".") && SavePaths.isSafeFileName($0) }
+        var files: Set<String> = []
+        for child in visible {
+            var isDir: ObjCBool = false
+            if fileManager.fileExists(atPath: folderURL.appendingPathComponent(child).path, isDirectory: &isDir),
+               !isDir.boolValue {
+                files.insert(child.lowercased())
+            }
+        }
+        return visible.filter { name in
+            guard (name as NSString).pathExtension.lowercased() == "cue",
+                  files.contains(name.lowercased())
+            else { return false }
+            let tracks = CueSheet.referencedFiles(at: folderURL.appendingPathComponent(name))
+            return !tracks.isEmpty && tracks.allSatisfy { files.contains($0.lowercased()) }
+        }.sorted()
     }
 
     /// Pictures dropped into Games/ (Files → RetroPlay → Games) named like a game become its
@@ -1018,11 +1178,17 @@ public final class LibraryStore: ObservableObject {
         return missing
     }
 
-    /// Lists untracked top-level ROMs, renames base-name clashes, and reserves the final names.
+    /// Lists untracked top-level ROMs and multi-file `.cue` disc folders, renames base-name
+    /// clashes, and reserves the final names.
     private func newGamesFolderFiles(_ scan: GamesFolderScan) -> [ImportJob] {
-        guard !scan.untracked.isEmpty else { return [] }
+        guard !scan.untracked.isEmpty || !scan.untrackedDiscFolders.isEmpty else { return [] }
         // Rows added while the scan ran (an import) count too.
         let known = Set(games.map { $0.relativePath.lowercased() })
+        let knownFolders = Set(games.compactMap { game -> String? in
+            guard game.relativePath.contains("/"), let top = game.relativePath.split(separator: "/").first else { return nil }
+            return String(top).lowercased()
+        })
+        let reservedLower = Set(reservedFileNames.map { $0.lowercased() })
         var taken = Set<String>()
         for game in games {
             taken.insert(GameArtifactCleanup.baseName(of: game.relativePath))
@@ -1033,11 +1199,11 @@ public final class LibraryStore: ObservableObject {
         for name in reservedFileNames {
             taken.insert(GameArtifactCleanup.baseName(of: name))
         }
-        let onDiskBases = scan.onDiskBases
+        var onDiskBases = scan.onDiskBases
 
         var jobs: [ImportJob] = []
         for name in scan.untracked {
-            guard !known.contains(name.lowercased()), !reservedFileNames.contains(name) else { continue }
+            guard !known.contains(name.lowercased()), !reservedLower.contains(name.lowercased()) else { continue }
             let ext = (name as NSString).pathExtension.lowercased()
             let url = gamesDirectoryURL.appendingPathComponent(name)
             var isDir: ObjCBool = false
@@ -1057,7 +1223,9 @@ public final class LibraryStore: ObservableObject {
                     continue
                 }
             }
-            taken.insert(GameArtifactCleanup.baseName(of: finalName))
+            let base = GameArtifactCleanup.baseName(of: finalName)
+            taken.insert(base)
+            onDiskBases.insert(base)
             reservedFileNames.insert(finalName)
             jobs.append(ImportJob(
                 source: gamesDirectoryURL.appendingPathComponent(finalName),
@@ -1065,6 +1233,75 @@ public final class LibraryStore: ObservableObject {
                 destinationName: finalName,
                 fileExtension: ext
             ))
+        }
+
+        for disc in scan.untrackedDiscFolders {
+            guard SavePaths.isSafeFileName(disc.folder),
+                  !knownFolders.contains(disc.folder.lowercased()),
+                  !reservedLower.contains(disc.folder.lowercased())
+            else { continue }
+            let originalFolderURL = gamesDirectoryURL.appendingPathComponent(disc.folder)
+            var isDir: ObjCBool = false
+            guard fileManager.fileExists(atPath: originalFolderURL.path, isDirectory: &isDir),
+                  isDir.boolValue
+            else { continue }
+
+            var finalFolder = disc.folder
+            if taken.contains(GameArtifactCleanup.baseName(of: disc.folder)) {
+                finalFolder = Self.uniqueFileName(for: disc.folder, takenBaseNames: taken.union(onDiskBases))
+                do {
+                    try fileManager.moveItem(
+                        at: originalFolderURL,
+                        to: gamesDirectoryURL.appendingPathComponent(finalFolder)
+                    )
+                } catch {
+                    continue
+                }
+            }
+            let folderURL = gamesDirectoryURL.appendingPathComponent(finalFolder)
+            var sheetEntryBases = Set(
+                ((try? fileManager.contentsOfDirectory(atPath: folderURL.path)) ?? [])
+                    .map { GameArtifactCleanup.baseName(of: $0) }
+            )
+            var adoptedAny = false
+            for sheet in disc.sheets {
+                let ext = (sheet as NSString).pathExtension.lowercased()
+                let sheetURL = folderURL.appendingPathComponent(sheet)
+                guard ImportContentTypes.isSupportedExtension(ext),
+                      importer.classify(fileExtension: ext) != nil,
+                      SavePaths.isSafeFileName(sheet),
+                      fileManager.fileExists(atPath: sheetURL.path)
+                else { continue }
+                var finalSheet = sheet
+                if taken.contains(GameArtifactCleanup.baseName(of: sheet)) {
+                    let preferred = disc.sheets.count == 1 ? "\(finalFolder).\(ext)" : sheet
+                    finalSheet = Self.uniqueFileName(for: preferred, takenBaseNames: taken.union(sheetEntryBases))
+                    do {
+                        try fileManager.moveItem(at: sheetURL, to: folderURL.appendingPathComponent(finalSheet))
+                    } catch {
+                        continue
+                    }
+                }
+                let relativePath = "\(finalFolder)/\(finalSheet)"
+                guard !known.contains(relativePath.lowercased()) else { continue }
+                let sheetBase = GameArtifactCleanup.baseName(of: finalSheet)
+                taken.insert(sheetBase)
+                sheetEntryBases.insert(sheetBase)
+                onDiskBases.insert(sheetBase)
+                adoptedAny = true
+                jobs.append(ImportJob(
+                    source: folderURL.appendingPathComponent(finalSheet),
+                    originalName: sheet,
+                    destinationName: relativePath,
+                    fileExtension: ext
+                ))
+            }
+            if adoptedAny {
+                let folderBase = GameArtifactCleanup.baseName(of: finalFolder)
+                taken.insert(folderBase)
+                onDiskBases.insert(folderBase)
+                reservedFileNames.insert(finalFolder)
+            }
         }
         return jobs
     }

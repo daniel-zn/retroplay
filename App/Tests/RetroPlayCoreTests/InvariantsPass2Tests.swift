@@ -278,6 +278,186 @@ final class InvariantsPass2Tests: XCTestCase {
         _ = try await store.importInBackground(from: [rom])
         XCTAssertEqual(store.importActivityCount, 0)
     }
+
+    // MARK: - L2, F12, F7 (Import cancel rollback, ROM hack duplicate check, untracked .cue adoption)
+
+    /// Cancelling an import after its file copy has already finished rolls back the staged file and leaves no library entry or temp files behind (invariant L2).
+    @MainActor
+    func testCancellingImportAfterCopyFinishesRollsBackGameAndTempFiles() async throws {
+        let store = LibraryStore(fileManager: fm, documentsDirectoryURL: root)
+        let inbox = root.appendingPathComponent("Inbox-L2", isDirectory: true)
+        try fm.createDirectory(at: inbox, withIntermediateDirectories: true)
+
+        let small = inbox.appendingPathComponent("Small.gba")
+        let big = inbox.appendingPathComponent("Big.gba")
+        try Data("small-rom".utf8).write(to: small)
+        try Data(count: 4 << 20).write(to: big)
+
+        LibraryStore.testChunkPause = 0.05
+        defer { LibraryStore.testChunkPause = 0 }
+
+        let task = Task { try await store.importInBackground(from: [small, big]) }
+        let deadline = Date().addingTimeInterval(15)
+        while Date() < deadline {
+            if let bigItem = store.imports.items.first(where: { $0.name == "Big.gba" }), bigItem.copied > 0 {
+                break
+            }
+            await Task.yield()
+        }
+        let smallItem = try XCTUnwrap(store.imports.items.first(where: { $0.name == "Small.gba" }))
+        let bigItem = try XCTUnwrap(store.imports.items.first(where: { $0.name == "Big.gba" }))
+        XCTAssertGreaterThan(bigItem.copied, 0, "Big.gba should already be copying so Small.gba's copy has finished")
+
+        store.imports.cancel(smallItem.id)
+        let summary = try await task.value
+
+        XCTAssertEqual(summary.cancelled, ["Small.gba"])
+        XCTAssertEqual(summary.added.map(\.relativePath), ["Big.gba"])
+        XCTAssertEqual(store.games.map(\.relativePath), ["Big.gba"])
+        let onDisk = try fm.contentsOfDirectory(atPath: store.gamesDirectoryURL.path).sorted()
+        XCTAssertEqual(onDisk, ["Big.gba"])
+
+        let reloaded = LibraryStore(fileManager: fm, documentsDirectoryURL: root)
+        XCTAssertEqual(reloaded.games.map(\.relativePath), ["Big.gba"])
+
+        // Same check for a multi-file .cue disc folder cancelled after its folder move finishes.
+        let cue = inbox.appendingPathComponent("Disc.cue")
+        let bin = inbox.appendingPathComponent("Disc.bin")
+        let big2 = inbox.appendingPathComponent("Big2.gba")
+        try Data("FILE \"Disc.bin\" BINARY\n  TRACK 01 MODE2/2352\n    INDEX 01 00:00:00\n".utf8).write(to: cue)
+        try Data("track-bytes".utf8).write(to: bin)
+        try Data(repeating: 0x2A, count: 4 << 20).write(to: big2)
+
+        let cueTask = Task { try await store.importInBackground(from: [cue, bin, big2]) }
+        let cueDeadline = Date().addingTimeInterval(15)
+        while Date() < cueDeadline {
+            if let big2Item = store.imports.items.first(where: { $0.name == "Big2.gba" }), big2Item.copied > 0 {
+                break
+            }
+            await Task.yield()
+        }
+        let discItem = try XCTUnwrap(store.imports.items.first(where: { $0.name == "Disc.cue" }))
+        let big2Item = try XCTUnwrap(store.imports.items.first(where: { $0.name == "Big2.gba" }))
+        XCTAssertGreaterThan(big2Item.copied, 0)
+
+        store.imports.cancel(discItem.id)
+        let cueSummary = try await cueTask.value
+
+        XCTAssertEqual(cueSummary.cancelled, ["Disc.cue"])
+        XCTAssertEqual(cueSummary.added.map(\.relativePath), ["Big2.gba"])
+        XCTAssertFalse(store.games.contains(where: { $0.relativePath.contains("Disc") }))
+        XCTAssertFalse(fm.fileExists(atPath: store.gamesDirectoryURL.appendingPathComponent("Disc").path))
+        let onDiskAfterCue = try fm.contentsOfDirectory(atPath: store.gamesDirectoryURL.path).sorted()
+        XCTAssertEqual(onDiskAfterCue, ["Big.gba", "Big2.gba"])
+    }
+
+    /// Duplicate detection drops the name-plus-size shortcut and compares full bytes up to 64 MB so ROM hacks differing only in the middle are not skipped (invariant F12).
+    @MainActor
+    func testDuplicateCheckDistinguishesROMHacksAndSameNameDifferentBytes() throws {
+        let store = LibraryStore(fileManager: fm, documentsDirectoryURL: root)
+        let inboxA = root.appendingPathComponent("Inbox-F12-A", isDirectory: true)
+        let inboxB = root.appendingPathComponent("Inbox-F12-B", isDirectory: true)
+        try fm.createDirectory(at: inboxA, withIntermediateDirectories: true)
+        try fm.createDirectory(at: inboxB, withIntermediateDirectories: true)
+
+        // Same filename and exact same size, different bytes: must NOT be skipped as duplicate.
+        let romA = inboxA.appendingPathComponent("Hack.gba")
+        let romB = inboxB.appendingPathComponent("Hack.gba")
+        try Data(repeating: 0x11, count: 4096).write(to: romA)
+        try Data(repeating: 0x22, count: 4096).write(to: romB)
+        let first = try store.importSummary(from: [romA])
+        let second = try store.importSummary(from: [romB])
+        XCTAssertEqual(first.added.map(\.relativePath), ["Hack.gba"])
+        XCTAssertEqual(second.added.map(\.relativePath), ["Hack-1.gba"])
+        XCTAssertTrue(second.duplicates.isEmpty)
+
+        // ROM hack <= 64 MB with identical first, middle, and last 64 KB, patched only between head and middle.
+        let size = 512 * 1024
+        var baseBytes = Data(repeating: 0x55, count: size)
+        var hackBytes = baseBytes
+        hackBytes[64 * 1024 + 100] ^= 0xFF
+
+        let baseURL = inboxA.appendingPathComponent("Base.gba")
+        let hackURL = inboxA.appendingPathComponent("BaseHack.gba")
+        let hackCopyURL = inboxB.appendingPathComponent("BaseHack Copy.gba")
+        try baseBytes.write(to: baseURL)
+        try hackBytes.write(to: hackURL)
+        try hackBytes.write(to: hackCopyURL)
+
+        let baseSummary = try store.importSummary(from: [baseURL])
+        let hackSummary = try store.importSummary(from: [hackURL])
+        let copySummary = try store.importSummary(from: [hackCopyURL])
+
+        XCTAssertEqual(baseSummary.added.map(\.relativePath), ["Base.gba"])
+        XCTAssertEqual(hackSummary.added.map(\.relativePath), ["BaseHack.gba"])
+        XCTAssertTrue(hackSummary.duplicates.isEmpty)
+        XCTAssertTrue(copySummary.added.isEmpty)
+        XCTAssertEqual(copySummary.duplicates, ["BaseHack Copy.gba"])
+    }
+
+    /// Reconciling the Games folder adopts untracked .cue disc folders into the library without deleting them while still sweeping .importing-* partials (invariant F7).
+    @MainActor
+    func testReconcileAdoptsUntrackedCueFoldersAndSweepsPartialImports() async throws {
+        let store = LibraryStore(fileManager: fm, documentsDirectoryURL: root)
+        let inbox = root.appendingPathComponent("Inbox-F7", isDirectory: true)
+        try fm.createDirectory(at: inbox, withIntermediateDirectories: true)
+
+        // Existing game whose base name will collide with one of the untracked disc folders.
+        let spyroGBA = inbox.appendingPathComponent("Spyro.gba")
+        try Data("gba-rom".utf8).write(to: spyroGBA)
+        _ = try store.importFiles(from: [spyroGBA])
+
+        // 1) Crash-left visible .cue folder with no collision.
+        let crashFolder = store.gamesDirectoryURL.appendingPathComponent("Crash", isDirectory: true)
+        try fm.createDirectory(at: crashFolder, withIntermediateDirectories: true)
+        try Data("FILE \"Crash (Track 1).bin\" BINARY\n  TRACK 01 MODE2/2352\n    INDEX 01 00:00:00\n".utf8)
+            .write(to: crashFolder.appendingPathComponent("Crash.cue"))
+        try Data("crash-track".utf8).write(to: crashFolder.appendingPathComponent("Crash (Track 1).bin"))
+
+        // 2) Untracked .cue folder whose name collides with Spyro.gba (must be renamed for F11).
+        let spyroFolder = store.gamesDirectoryURL.appendingPathComponent("Spyro", isDirectory: true)
+        try fm.createDirectory(at: spyroFolder, withIntermediateDirectories: true)
+        try Data("FILE \"Spyro.bin\" BINARY\n  TRACK 01 MODE2/2352\n    INDEX 01 00:00:00\n".utf8)
+            .write(to: spyroFolder.appendingPathComponent("Spyro.cue"))
+        try Data("spyro-track".utf8).write(to: spyroFolder.appendingPathComponent("Spyro.bin"))
+
+        // 3) Unrelated user folder (must stay untouched, neither adopted nor deleted).
+        let notesFolder = store.gamesDirectoryURL.appendingPathComponent("Notes", isDirectory: true)
+        try fm.createDirectory(at: notesFolder, withIntermediateDirectories: true)
+        let noteFile = notesFolder.appendingPathComponent("readme.txt")
+        try Data("keep".utf8).write(to: noteFile)
+
+        // 4) Partially-written .importing-* folder (must still be swept).
+        let partialFolder = store.gamesDirectoryURL.appendingPathComponent(".importing-crashed-disc", isDirectory: true)
+        try fm.createDirectory(at: partialFolder, withIntermediateDirectories: true)
+        try Data("partial".utf8).write(to: partialFolder.appendingPathComponent("Partial.cue"))
+
+        await store.reconcileWithGamesFolder()
+
+        // Untracked Crash folder adopted in place without deleting its files.
+        let crashGame = try XCTUnwrap(store.games.first(where: { $0.relativePath == "Crash/Crash.cue" }))
+        XCTAssertEqual(crashGame.systemID, .ps1)
+        XCTAssertEqual(crashGame.displayName, "Crash")
+        XCTAssertTrue(fm.fileExists(atPath: crashFolder.appendingPathComponent("Crash (Track 1).bin").path))
+
+        // Colliding Spyro folder adopted under a unique base name.
+        let spyroDisc = try XCTUnwrap(store.games.first(where: { $0.systemID == .ps1 && $0.displayName == "Spyro" }))
+        XCTAssertEqual(spyroDisc.relativePath, "Spyro-1/Spyro-1.cue")
+        XCTAssertTrue(fm.fileExists(atPath: store.gamesDirectoryURL.appendingPathComponent("Spyro-1/Spyro.bin").path))
+
+        // Unrelated folder preserved, partial import swept.
+        XCTAssertTrue(fm.fileExists(atPath: noteFile.path))
+        XCTAssertFalse(fm.fileExists(atPath: partialFolder.path))
+
+        // Persisted to library.json and idempotent on a second reconcile.
+        let countAfterFirst = store.games.count
+        XCTAssertEqual(countAfterFirst, 3)
+        await store.reconcileWithGamesFolder()
+        XCTAssertEqual(store.games.count, countAfterFirst)
+
+        let reloaded = LibraryStore(fileManager: fm, documentsDirectoryURL: root)
+        XCTAssertEqual(Set(reloaded.games.map(\.relativePath)), ["Spyro.gba", "Crash/Crash.cue", "Spyro-1/Spyro-1.cue"])
+    }
 }
 
 private final class FailingSaveStateDriver: NativeEmulatorDriver {

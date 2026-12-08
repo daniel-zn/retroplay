@@ -96,10 +96,11 @@ private final class LibraryWorld {
         var track: URL?
     }
 
-    /// Cartridge contents differ in size, so "the same size and name" means the same game here
-    /// (that rule's false matches are F12, a product decision kept out of this machine).
+    /// Distinct cartridge IDs share sizes so same-name/same-size different-byte ROMs exercise
+    /// content-based duplicate detection (invariant F12).
     static func cartridge(_ id: Int) -> Data {
-        Data((0..<(200 + id * 61)).map { UInt8(truncatingIfNeeded: $0 &* (id + 3)) })
+        let size = id < 3 ? 256 : 512
+        return Data((0..<size).map { UInt8(truncatingIfNeeded: ($0 &* (id + 3)) ^ (id * 37)) })
     }
 
     static func trackName(_ title: String) -> String { "\(title) (Track 1).bin" }
@@ -362,8 +363,27 @@ private final class LibraryWorld {
         played[game.id] = (battery, quick)
     }
 
-    /// The player copies a game into Games/ in Files; the next scan gives it a row.
+    /// The player copies a game (cartridge or `.cue` disc folder) into Games/ in Files; the next
+    /// scan gives it a row (invariant F7).
     func dropIntoGames(_ g: inout PropertyGenerator) async throws {
+        if g.bool(0.35) {
+            let title = g.pick(Self.titles)
+            let folderURL = games.appendingPathComponent(title, isDirectory: true)
+            guard !FileManager.default.fileExists(atPath: folderURL.path) else { return }
+            guard !store.games.contains(where: { $0.relativePath.lowercased().hasPrefix("\(title.lowercased())/") }) else { return }
+            let version = g.int(0...2)
+            let cueData = Self.cueSheet(title, version: version)
+            try FileManager.default.createDirectory(at: folderURL, withIntermediateDirectories: true)
+            try cueData.write(to: folderURL.appendingPathComponent("\(title).cue"))
+            try Data(repeating: 9, count: 300 + version).write(to: folderURL.appendingPathComponent(Self.trackName(title)))
+            log.append("Files: add disc folder \(title)/")
+            let before = store.games.count
+            await store.reconcileWithGamesFolder()
+            expect(store.games.count == before + 1, "a disc folder added in Files got \(store.games.count - before) rows")
+            expect(store.games.contains { fileContents($0) == cueData && fileExists($0) }, "a disc folder added in Files has no row")
+            checkMissingMarks()
+            return
+        }
         let name = "\(g.pick(Self.titles)).\(g.pick(Self.cartridgeExtensions))"
         let url = games.appendingPathComponent(name)
         guard !FileManager.default.fileExists(atPath: url.path) else { return }
