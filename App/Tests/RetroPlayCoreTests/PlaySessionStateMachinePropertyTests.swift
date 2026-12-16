@@ -40,6 +40,28 @@ final class PlaySessionStateMachinePropertyTests: XCTestCase {
         }
     }
 
+    /// Waits for in-flight session work (background saves, imports, background tasks) to settle.
+    /// Uses a condition-driven poll after cooperative yields so atomic disk I/O finishes reliably
+    /// under load while still bounding any leaked task or busy flag.
+    private static func waitUntilSettled(
+        session: PlaySession,
+        tracker: SessionTracker,
+        initialYields: Int
+    ) async {
+        for _ in 0..<initialYields {
+            await coopYield(2)
+        }
+        var isPending: Bool {
+            session.busy || session.importingSave || tracker.openBackgroundTasks > 0 || tracker.activeSaveWrites > 0
+        }
+        for _ in 0..<10 where isPending {
+            await coopYield(2)
+        }
+        for _ in 0..<200 where isPending {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+    }
+
     /// Fake `EmulatorCore` tracking concurrency, lifecycle, pause/resume, and save writes.
     private final class ProbeCore: EmulatorCore, @unchecked Sendable {
         let id: Int
@@ -627,14 +649,7 @@ final class PlaySessionStateMachinePropertyTests: XCTestCase {
                 await task.value
             }
             // Drain any detached/child MainActor tasks (background save, save import, load coordinator, error watcher).
-            // Condition-driven wait handles slow disk I/O (atomic write in installSave) under heavy load
-            // while still failing if a background task or busy flag genuinely leaks.
-            for _ in 0..<25 {
-                await Self.coopYield(2)
-            }
-            for _ in 0..<200 where session.busy || session.importingSave || tracker.openBackgroundTasks > 0 || tracker.activeSaveWrites > 0 {
-                try? await Task.sleep(for: .milliseconds(5))
-            }
+            await Self.waitUntilSettled(session: session, tracker: tracker, initialYields: 25)
 
             // Post-shutdown invariants:
             XCTAssertTrue(session.didLeave, "didLeave must be true after leave. Trace: \(trace)")
@@ -724,9 +739,7 @@ final class PlaySessionStateMachinePropertyTests: XCTestCase {
                     await session.quickSave()
                 }
                 // Wait for any background save to settle.
-                for _ in 0..<10 where session.busy {
-                    await Self.coopYield(2)
-                }
+                await Self.waitUntilSettled(session: session, tracker: tracker, initialYields: 0)
 
                 if let core = session.core as? ProbeCore, session.phase == .running, !session.didLeave {
                     if tracker.appActive && !session.menuOpen {
@@ -738,7 +751,7 @@ final class PlaySessionStateMachinePropertyTests: XCTestCase {
             }
 
             await session.leave(autoSave: true)
-            for _ in 0..<10 { await Self.coopYield(2) }
+            await Self.waitUntilSettled(session: session, tracker: tracker, initialYields: 10)
             XCTAssertEqual(tracker.openBackgroundTasks, 0)
         }
     }
@@ -788,7 +801,7 @@ final class PlaySessionStateMachinePropertyTests: XCTestCase {
             if !session.didLeave {
                 await session.leave(autoSave: false)
             }
-            for _ in 0..<15 { await Self.coopYield(2) }
+            await Self.waitUntilSettled(session: session, tracker: tracker, initialYields: 15)
 
             let entries = SaveStateStore.resolvedEntries(system: .n64, gameID: game.id, paths: paths)
             let slot0Data = try entries.first.map { try Data(contentsOf: $0.url) }
@@ -822,7 +835,7 @@ final class PlaySessionStateMachinePropertyTests: XCTestCase {
             if g.bool() {
                 tracker.appActive = false
                 session.scenePhaseChanged(.background)
-                for _ in 0..<20 { await Self.coopYield(2) }
+                await Self.waitUntilSettled(session: session, tracker: tracker, initialYields: 10)
                 XCTAssertTrue(
                     tracker.backgroundTaskNames.contains("RetroPlay.BackgroundSave"),
                     "Background save must claim RetroPlay.BackgroundSave"
@@ -838,7 +851,7 @@ final class PlaySessionStateMachinePropertyTests: XCTestCase {
             if !session.didLeave {
                 await session.leave(autoSave: g.bool())
             }
-            for _ in 0..<15 { await Self.coopYield(2) }
+            await Self.waitUntilSettled(session: session, tracker: tracker, initialYields: 15)
 
             XCTAssertEqual(tracker.saveWithoutBackgroundTaskViolations, 0, "Background/Quit save ran outside beginBackgroundTask")
             XCTAssertEqual(tracker.openBackgroundTasks, 0, "Background task leaked (T7)")
