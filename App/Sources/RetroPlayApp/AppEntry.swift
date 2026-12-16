@@ -385,6 +385,7 @@ public struct RetroPlayRootView: View {
                             lastPlayed: lastPlayed,
                             missingGameIDs: store.missingGameIDs,
                             controllerNavigation: true,
+                            isGameOpen: isGameOpen,
                             artRevision: coverCache.revision,
                             gamesRevision: gamesRevision,
                             gameIndexByID: gameIndexByID,

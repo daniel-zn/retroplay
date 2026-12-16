@@ -7,6 +7,7 @@ import RetroPlayCore
 enum PlaySettingsKey {
     static let sound = "retroplay.sound"
     static let respectSilentSwitch = "retroplay.respectSilentSwitch"
+    static let interfaceSounds = "retroplay.interfaceSounds"
     static let haptics = "retroplay.haptics"
     static let smoothScreen = "retroplay.smoothScreen"
     /// Settings → Flat Controls: every on-screen control drawn flat instead of Liquid Glass.

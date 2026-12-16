@@ -17,6 +17,9 @@ struct LibraryCoverFlowView<Header: View>: View {
     var missingGameIDs: Set<UUID> = []
     /// Takes controller moves (left / right, A).
     var controllerNavigation = false
+    /// True while a game is presented over the library: silences interface sounds and keeps
+    /// the tick audio engine stopped so it never competes with emulator audio.
+    var isGameOpen = false
     /// Bumped when a cover changes (box art downloaded, the player's pictures), so the 3D scene
     /// draws the covers again.
     var artRevision = 0
@@ -29,11 +32,17 @@ struct LibraryCoverFlowView<Header: View>: View {
     @ViewBuilder let header: () -> Header
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(ControllerNavigator.self) private var navigator
     @AppStorage("retroplay.coverFlowFocus") private var memoryRaw = ""
+    @AppStorage(PlaySettingsKey.interfaceSounds) private var interfaceSounds = true
     @State private var position = ScrollPosition(idType: UUID.self)
     /// The cover in the middle right now (moves while swiping).
     @State private var liveIndex = 0
+    /// Incremented on each user-driven cover step so haptics and tick audio fire in step.
+    @State private var scrollStepCount = 0
+    /// True while `listChanged` positions a new list silently (launch, filter or sort switch).
+    @State private var suppressScrollFeedback = false
     /// The game the carousel came to rest on (or was sent to): what's remembered, and what
     /// stays in the middle when the list changes.
     @State private var settledID: UUID?
@@ -42,10 +51,17 @@ struct LibraryCoverFlowView<Header: View>: View {
     /// Where the row is right now, for the snapping to know where a swipe was let go.
     @State private var tracker = CoverFlowScrollTracker()
     @State private var scene = CoverFlowScene()
+    @State private var tickPlayer = CoverFlowTickPlayer()
     @State private var page: Page?
     @State private var pageHold = CoverFlowPageHold()
     @State private var pagePosition = ScrollPosition()
     @Environment(\.verticalSizeClass) private var verticalSizeClass
+
+    private struct TickAudioState: Equatable {
+        let enabled: Bool
+        let inGame: Bool
+        let active: Bool
+    }
 
     private struct ListKey: Equatable {
         let filter: SystemTab
@@ -123,6 +139,16 @@ struct LibraryCoverFlowView<Header: View>: View {
             guard controllerNavigation, let event, event.context == .library else { return }
             handle(event.command)
         }
+        .onChange(
+            of: TickAudioState(enabled: interfaceSounds, inGame: isGameOpen, active: scenePhase == .active),
+            initial: true
+        ) { _, state in
+            tickPlayer.updateState(enabled: state.enabled, inGame: state.inGame, active: state.active)
+        }
+        .onDisappear {
+            tickPlayer.stopEngine()
+        }
+        .sensoryFeedback(.selection, trigger: scrollStepCount)
     }
 
     /// The size and safe area the page is laid out for.
@@ -198,7 +224,9 @@ struct LibraryCoverFlowView<Header: View>: View {
                         artworkProvider: artworkProvider,
                         onRequestDelete: onRequestDelete,
                         move: { move(to: $0, animated: $1) },
-                        settle: { settle(at: $0) }
+                        settle: { settle(at: $0) },
+                        onInteractionStart: { interactionStarted() },
+                        onCoverStep: { coverStepped(to: $0) }
                     )
                     .equatable()
                         .padding(.top, landscape ? 4 : 8 + overhang)
@@ -358,8 +386,14 @@ struct LibraryCoverFlowView<Header: View>: View {
             currentIndex: sameFilter ? settledID.flatMap { old?.ids.firstIndex(of: $0) } : nil,
             remembered: CoverFlow.Memory(raw: memoryRaw)[new.filter.rawValue]
         )
-        guard let target, let index = new.ids.firstIndex(of: target) else { return }
+        guard let target, let index = new.ids.firstIndex(of: target) else {
+            tickPlayer.reset(to: nil)
+            suppressScrollFeedback = false
+            return
+        }
+        suppressScrollFeedback = true
         liveIndex = index
+        tickPlayer.reset(to: index)
         // The new row is laid out over the next passes, and a scroll sent before it exists
         // is dropped: send it until the row has moved there.
         Task { @MainActor in
@@ -367,9 +401,28 @@ struct LibraryCoverFlowView<Header: View>: View {
                 guard listKey == new else { return }
                 move(to: index, animated: false)
                 try? await Task.sleep(for: .milliseconds(50))
-                if liveIndex == index { return }
+                if liveIndex == index { break }
+            }
+            guard listKey == new else { return }
+            if suppressScrollFeedback {
+                tickPlayer.reset(to: liveIndex)
+                suppressScrollFeedback = false
             }
         }
+    }
+
+    private func interactionStarted() {
+        if suppressScrollFeedback {
+            suppressScrollFeedback = false
+            tickPlayer.reset(to: liveIndex)
+        }
+        tickPlayer.warmUp()
+    }
+
+    private func coverStepped(to index: Int) {
+        guard !suppressScrollFeedback else { return }
+        scrollStepCount += 1
+        tickPlayer.indexChanged(to: index)
     }
 
     /// D-pad / stick left and right move a cover; A plays the middle one.
@@ -418,6 +471,10 @@ private struct CoverFlowRow: View, Equatable {
     let move: (Int, Bool) -> Void
     /// Remembers the game a swipe came to rest on.
     let settle: (Int) -> Void
+    /// Called when the user starts dragging the cover row.
+    let onInteractionStart: () -> Void
+    /// Called whenever a different cover snaps past the centre.
+    let onCoverStep: (Int) -> Void
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
@@ -485,11 +542,15 @@ private struct CoverFlowRow: View, Equatable {
         } action: { _, offset in
             tracker.offset = offset
             let index = metrics.index(forOffset: offset, count: games.count)
-            if liveIndex != index { liveIndex = index }
+            if liveIndex != index {
+                liveIndex = index
+                onCoverStep(index)
+            }
         }
         .onScrollPhaseChange { old, phase in
             if phase == .interacting, old != .interacting {
                 tracker.start = tracker.offset
+                onInteractionStart()
             }
             // Only a swipe coming to rest; the row also goes idle when the list changes,
             // before it's been moved to the right game.
@@ -509,7 +570,6 @@ private struct CoverFlowRow: View, Equatable {
             scene.artwork = artworkProvider
             scene.input = input
         }
-        .sensoryFeedback(.selection, trigger: liveIndex)
     }
 
     private func coverButton(

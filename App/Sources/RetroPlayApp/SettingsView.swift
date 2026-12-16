@@ -13,6 +13,7 @@ struct SettingsView: View {
 
     @AppStorage(PlaySettingsKey.sound) private var soundOn = true
     @AppStorage(PlaySettingsKey.respectSilentSwitch) private var respectSilentSwitch = false
+    @AppStorage(PlaySettingsKey.interfaceSounds) private var interfaceSounds = true
     @AppStorage(PlaySettingsKey.haptics) private var haptics = true
     @AppStorage(PlaySettingsKey.flatControls) private var flatControls = false
     @AppStorage(BoxArtUpdater.enabledKey) private var downloadBoxArt = true
@@ -66,6 +67,9 @@ struct SettingsView: View {
                 SettingsIconLabel("Mute in Silent Mode", symbol: "bell.slash.fill", color: .orange)
             }
             .disabled(!soundOn)
+            Toggle(isOn: $interfaceSounds) {
+                SettingsIconLabel("Interface Sounds", symbol: "speaker.wave.1.fill", color: .cyan)
+            }
         } header: {
             RetroPlaySectionHeader("Sound")
         }
