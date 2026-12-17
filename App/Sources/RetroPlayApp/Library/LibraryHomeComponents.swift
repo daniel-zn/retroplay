@@ -383,8 +383,11 @@ struct LibraryOnboardingView: View {
 
             Button(action: onImport) {
                 Label("Import Games", systemImage: "plus")
+                    .font(RetroPlayFont.headline)
             }
-            .buttonStyle(RetroPlayPrimaryButtonStyle())
+            .buttonStyle(.glassProminent)
+            .controlSize(.large)
+            .buttonBorderShape(.capsule)
 
             VStack(spacing: 0) {
                 ForEach(Array(SystemID.allCases.enumerated()), id: \.element) { index, system in
@@ -404,6 +407,7 @@ struct LibraryOnboardingView: View {
                             .minimumScaleFactor(0.6)
                     }
                     .padding(.vertical, 10)
+                    .accessibilityElement(children: .combine)
                 }
             }
             .padding(.horizontal, 14)
@@ -442,30 +446,45 @@ struct EmptyFilterView: View {
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        VStack(spacing: 14) {
+        ContentUnavailableView {
             Text("NO \(tab.title) GAMES")
                 .font(RetroPlayFont.titleFace(.headline))
                 .foregroundStyle(RetroPlayTheme.primaryText(for: colorScheme))
                 .retroPlayTitleGlitch("NO \(tab.title) GAMES")
+        } description: {
             if let system = tab.systemID {
                 Text("Import \(LibraryOnboardingView.formats(system)) files to play \(system.displayName) games.")
                     .font(RetroPlayFont.subheadline)
                     .lineSpacing(2)
-                    .multilineTextAlignment(.center)
                     .foregroundStyle(RetroPlayTheme.secondaryText(for: colorScheme))
             }
-            HStack(spacing: 10) {
-                Button("Show All", action: onShowAll)
-                    .buttonStyle(.glass)
-                    .font(RetroPlayFont.callout)
-                Button(action: onImport) {
-                    Label("Import", systemImage: "plus")
+        } actions: {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 10) {
+                    filterActions
                 }
-                .buttonStyle(RetroPlayPrimaryButtonStyle())
+                VStack(spacing: 10) {
+                    filterActions
+                }
             }
         }
-        .padding(32)
         .frame(maxWidth: .infinity)
+    }
+
+    @ViewBuilder
+    private var filterActions: some View {
+        Button("Show All", action: onShowAll)
+            .font(RetroPlayFont.callout)
+            .buttonStyle(.glass)
+            .buttonBorderShape(.capsule)
+            .fixedSize()
+        Button(action: onImport) {
+            Label("Import", systemImage: "plus")
+                .font(RetroPlayFont.headline)
+        }
+        .buttonStyle(.glassProminent)
+        .buttonBorderShape(.capsule)
+        .fixedSize()
     }
 }
 

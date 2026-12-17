@@ -13,10 +13,6 @@ struct SaveImportSheet: View {
 
     @Environment(\.colorScheme) private var colorScheme
 
-    /// The system grouped-list colours, so rows sit on visible cards in light and dark alike.
-    private static let groupedBackground = Color(uiColor: .systemGroupedBackground)
-    private static let rowBackground = Color(uiColor: .secondarySystemGroupedBackground)
-
     var body: some View {
         NavigationStack {
             List {
@@ -42,18 +38,17 @@ struct SaveImportSheet: View {
                     skippedSection
                 }
             }
-            .scrollContentBackground(.hidden)
-            .background(Self.groupedBackground)
             .navigationTitle("Import Saves")
             .navigationBarTitleDisplayMode(.inline)
             .toolbarColorScheme(colorScheme, for: .navigationBar)
             // The title in the app's face, as in Settings.
             .retroPlayNavigationTitleChrome(for: colorScheme)
-            .safeAreaInset(edge: .bottom) {
+            .safeAreaBar(edge: .bottom) {
                 if !batch.items.isEmpty { actions }
             }
+            .scrollEdgeEffectStyle(.soft, for: .top)
+            .scrollEdgeEffectStyle(.soft, for: .bottom)
         }
-        .scrollEdgeEffectStyle(.soft, for: .top)
         .environment(\.font, RetroPlayFont.callout)
         .retroPlayTypography()
         .tint(RetroPlayTheme.accent)
@@ -101,7 +96,6 @@ struct SaveImportSheet: View {
             .font(RetroPlayFont.footnote)
             .lineSpacing(2)
         }
-        .listRowBackground(Self.rowBackground)
     }
 
     private func itemSection(_ title: String, items: [SaveImportItem], footer: String? = nil) -> some View {
@@ -146,7 +140,6 @@ struct SaveImportSheet: View {
                 Text(footer).font(RetroPlayFont.footnote).lineSpacing(2)
             }
         }
-        .listRowBackground(Self.rowBackground)
     }
 
     private var skippedSection: some View {
@@ -166,7 +159,6 @@ struct SaveImportSheet: View {
         } header: {
             RetroPlaySectionHeader("Skipped (\(batch.skipped.count))")
         }
-        .listRowBackground(Self.rowBackground)
     }
 
     /// One button when nothing would be replaced; otherwise replace-all first and, when there
@@ -191,10 +183,13 @@ struct SaveImportSheet: View {
                         Text("Import All and Replace \(replacing)")
                     }
                 }
+                .font(RetroPlayFont.headline)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: .infinity)
             }
-            .buttonStyle(RetroPlayPrimaryButtonStyle())
+            .buttonStyle(.glassProminent)
+            .controlSize(.large)
+            .buttonBorderShape(.capsule)
             .accessibilityIdentifier("saveImport.import")
             if replacing > 0, adding > 0 {
                 Button {
@@ -204,8 +199,10 @@ struct SaveImportSheet: View {
                         .font(RetroPlayFont.callout)
                         .multilineTextAlignment(.center)
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, 6)
                 }
+                .buttonStyle(.glass)
+                .controlSize(.large)
+                .buttonBorderShape(.capsule)
                 .accessibilityIdentifier("saveImport.keepExisting")
             }
         }
@@ -213,8 +210,5 @@ struct SaveImportSheet: View {
         .padding(.horizontal, 20)
         .padding(.top, 12)
         .padding(.bottom, 8)
-        // Opaque down to the screen's edge, so rows scrolling under the buttons don't show
-        // through below them.
-        .background(Self.groupedBackground.ignoresSafeArea(edges: .bottom))
     }
 }

@@ -114,6 +114,11 @@ struct PlayMenuView: View {
         }
     }
 
+    /// Height/width of the circular quick actions (Save state, AirPlay).
+    private static let quickActionSize: CGFloat = 52
+    /// Minimum label height inside `.buttonStyle(.glass)` tiles so they match the 46 pt row rhythm.
+    private static let tileLabelMinHeight: CGFloat = 32
+
     private var content: some View {
         VStack(spacing: 12) {
             VStack(spacing: 4) {
@@ -140,16 +145,20 @@ struct PlayMenuView: View {
 
             // Quick actions: icon only.
             HStack(spacing: 14) {
-                MenuIconButton(
-                    symbol: "square.and.arrow.down",
-                    label: "Save state",
-                    action: onSave
-                )
+                Button(action: onSave) {
+                    Image(systemName: "square.and.arrow.down")
+                        .font(.system(size: 19, weight: .semibold))
+                        .frame(width: 38, height: 38)
+                }
+                .buttonStyle(.glass)
+                .buttonBorderShape(.circle)
+                .tint(.white)
+                .accessibilityLabel("Save state")
                 .disabled(!supportsSaveState || busy)
-                .menuFocus(.save, current: focus, cornerRadius: MenuIconButton.size / 2)
+                .menuFocus(.save, current: focus, cornerRadius: Self.quickActionSize / 2)
                 AirPlayRoutePicker()
-                    .frame(width: MenuIconButton.size, height: MenuIconButton.size)
-                    .menuGlass(Circle())
+                    .frame(width: Self.quickActionSize, height: Self.quickActionSize)
+                    .glassEffect(.regular.interactive(), in: Circle())
                     .accessibilityLabel("AirPlay display")
             }
             .padding(.vertical, 4)
@@ -199,16 +208,19 @@ struct PlayMenuView: View {
                         .font(RetroPlayFont.headline)
                 }
                 .frame(maxWidth: .infinity)
-                .frame(minHeight: MenuTileButtonStyle.height)
+                .frame(minHeight: 46)
                 .accessibilityElement(children: .combine)
             } else {
-                Button(action: onQuit) {
+                Button(role: .destructive, action: onQuit) {
                     Label("Quit Game", systemImage: "xmark")
-                        .frame(maxWidth: .infinity)
+                        .font(RetroPlayFont.headline)
+                        .foregroundStyle(.red)
+                        .frame(maxWidth: .infinity, minHeight: Self.tileLabelMinHeight)
                 }
-                .buttonStyle(MenuTileButtonStyle(foreground: .red))
+                .buttonStyle(.glass)
+                .buttonBorderShape(.roundedRectangle(radius: 14))
+                .tint(.red)
                 .disabled(busy)
-                .frame(minHeight: MenuTileButtonStyle.height)
                 .menuFocus(.quit, current: focus)
             }
         }
@@ -226,11 +238,6 @@ struct PlayMenuView: View {
 }
 
 extension View {
-    /// A pause-menu button's surface: interactive Liquid Glass, optionally tinted.
-    func menuGlass<S: Shape>(_ shape: S, tint: Color? = nil) -> some View {
-        glassEffect(.regular.tint(tint).interactive(), in: shape)
-    }
-
     fileprivate func menuFocus(
         _ item: PlayMenuView.MenuItem,
         current: PlayMenuView.MenuItem?,
@@ -339,33 +346,43 @@ extension PlayMenuView {
                                 date: entry.modifiedAt,
                                 showChevron: true
                             )
+                            .frame(maxWidth: .infinity, minHeight: 30, alignment: .leading)
                             .accessibilityHint("Loads this save")
                         }
-                        .buttonStyle(SaveRowButtonStyle())
+                        .buttonStyle(.glass)
+                        .buttonBorderShape(.roundedRectangle(radius: 12))
+                        .tint(.white)
                         .disabled(!supportsSaveState || busy)
                         .menuFocus(.saveEntry(index), current: focus, cornerRadius: 12)
                     }
                 }
 
                 HStack(spacing: 10) {
-                    Button {
+                    Button(role: .destructive) {
                         confirmRestart = true
                     } label: {
                         Label(PlaySavesMenuContent.resetTitle, systemImage: "arrow.counterclockwise")
+                            .font(RetroPlayFont.headline)
+                            .foregroundStyle(.red)
                             .lineLimit(1)
                             .minimumScaleFactor(0.5)
-                            .frame(maxWidth: .infinity)
+                            .frame(maxWidth: .infinity, minHeight: Self.tileLabelMinHeight)
                     }
-                    .buttonStyle(MenuTileButtonStyle(foreground: .red))
+                    .buttonStyle(.glass)
+                    .buttonBorderShape(.roundedRectangle(radius: 14))
+                    .tint(.red)
                     .disabled(busy)
                     .menuFocus(.reset, current: focus)
                     Button(action: onImportSave) {
                         Label("Import", systemImage: "square.and.arrow.down.on.square")
+                            .font(RetroPlayFont.headline)
                             .lineLimit(1)
                             .minimumScaleFactor(0.5)
-                            .frame(maxWidth: .infinity)
+                            .frame(maxWidth: .infinity, minHeight: Self.tileLabelMinHeight)
                     }
-                    .buttonStyle(MenuTileButtonStyle())
+                    .buttonStyle(.glass)
+                    .buttonBorderShape(.roundedRectangle(radius: 14))
+                    .tint(.white)
                     .disabled(busy)
                     .accessibilityLabel(PlaySavesMenuContent.importTitle)
                     .menuFocus(.importSave, current: focus)
@@ -420,61 +437,3 @@ private struct SaveMenuRow: View {
     }
 }
 
-/// Save row: same glass fill as the tiles, left-aligned, a little shorter.
-private struct SaveRowButtonStyle: ButtonStyle {
-    @Environment(\.isEnabled) private var isEnabled
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .foregroundStyle(.white.opacity(isEnabled ? 1 : 0.35))
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-            .menuGlass(RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-    }
-}
-
-/// Neutral pause-menu tile: light glass fill, white label (the green tint read as disabled).
-struct MenuTileButtonStyle: ButtonStyle {
-    static let height: CGFloat = 46
-    var foreground: Color = .white
-    @Environment(\.isEnabled) private var isEnabled
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(RetroPlayFont.headline)
-            .foregroundStyle(foreground.opacity(isEnabled ? 1 : 0.35))
-            .multilineTextAlignment(.center)
-            .padding(.vertical, 6)
-            .frame(maxWidth: .infinity, minHeight: Self.height)
-            .menuGlass(RoundedRectangle(cornerRadius: 14, style: .continuous))
-    }
-}
-
-/// Round icon-only quick action. `active` fills it with `activeColor`.
-struct MenuIconButton: View {
-    static let size: CGFloat = 52
-    let symbol: String
-    let label: String
-    var active = false
-    var activeColor: Color = RetroPlayTheme.accent
-    var tint: Color = .white
-    let action: () -> Void
-    @Environment(\.isEnabled) private var isEnabled
-
-    var body: some View {
-        Button(action: action) {
-            Image(systemName: symbol)
-                .font(.system(size: 19, weight: .semibold))
-                .foregroundStyle(active ? .black : tint)
-                .frame(width: Self.size, height: Self.size)
-                .menuGlass(Circle(), tint: active ? activeColor : nil)
-                .contentShape(Circle())
-                .opacity(isEnabled ? 1 : 0.4)
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(label)
-        .accessibilityAddTraits(active ? .isSelected : [])
-    }
-}

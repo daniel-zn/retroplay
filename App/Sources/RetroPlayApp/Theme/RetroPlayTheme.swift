@@ -13,7 +13,7 @@ enum RetroPlayTheme {
     static func card(for scheme: ColorScheme) -> Color {
         scheme == .dark
             ? Color(red: 0.12, green: 0.12, blue: 0.14)
-            : Color(uiColor: .secondarySystemBackground)
+            : Color(uiColor: .secondarySystemGroupedBackground)
     }
 
     static func cardStroke(for scheme: ColorScheme) -> Color {
@@ -78,22 +78,6 @@ struct RetroPlayPressStyle: ButtonStyle {
             .scaleEffect(configuration.isPressed ? 0.96 : 1)
             .opacity(configuration.isPressed ? 0.85 : 1)
             .animation(.spring(response: 0.25, dampingFraction: 0.7), value: configuration.isPressed)
-    }
-}
-
-/// Filled accent capsule used for primary actions (Play, Import).
-struct RetroPlayPrimaryButtonStyle: ButtonStyle {
-    var tint: Color = RetroPlayTheme.accent
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(RetroPlayFont.headline)
-            .foregroundStyle(.white)
-            .padding(.horizontal, 18)
-            .padding(.vertical, 12)
-            .glassEffect(.regular.tint(tint).interactive(), in: Capsule())
-            .scaleEffect(configuration.isPressed ? 0.97 : 1)
-            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
     }
 }
 

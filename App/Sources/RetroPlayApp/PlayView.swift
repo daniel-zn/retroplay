@@ -667,14 +667,17 @@ public struct PlayView: View {
     }
 
     private var castingRemoteNote: some View {
-        VStack(spacing: 8) {
-            Image(systemName: "airplayvideo")
-                .font(.system(size: 30))
-                .foregroundStyle(RetroPlayTheme.accent)
-            Text("Playing on AirPlay")
-                .font(RetroPlayFont.titleFace(.headline))
-                .foregroundStyle(.white)
-                .retroPlayTitleGlitch("Playing on AirPlay")
+        ContentUnavailableView {
+            Label {
+                Text("Playing on AirPlay")
+                    .font(RetroPlayFont.titleFace(.headline))
+                    .foregroundStyle(.white)
+                    .retroPlayTitleGlitch("Playing on AirPlay")
+            } icon: {
+                Image(systemName: "airplayvideo")
+                    .foregroundStyle(RetroPlayTheme.accent)
+            }
+        } description: {
             Text("This iPhone is the controller.")
                 .font(RetroPlayFont.subheadline)
                 .foregroundStyle(.white.opacity(0.7))
@@ -689,17 +692,16 @@ public struct PlayView: View {
         case .loading:
             // The spinner sits on the game screen; a slow or stuck load must not trap the
             // player, so a close button waits in the corner.
-            Button {
+            Button("Cancel", systemImage: "xmark", role: .cancel) {
                 Task { await session.leave(autoSave: false) }
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.body.weight(.semibold))
-                    .frame(width: 44, height: 44)
             }
+            .labelStyle(.iconOnly)
+            .font(.body.weight(.semibold))
             .buttonStyle(.glass)
+            .buttonBorderShape(.circle)
+            .controlSize(.large)
             .tint(.white)
             .disabled(session.didLeave)
-            .accessibilityLabel("Cancel")
             .accessibilityIdentifier("play.cancelLoading")
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .padding(16)
@@ -707,30 +709,35 @@ public struct PlayView: View {
             if !sawFirstFrame && slowStartHint {
                 Text("Still waiting for the first frame…")
                     .font(RetroPlayFont.subheadline)
-                    .foregroundStyle(.white.opacity(0.75))
-                    .padding(10)
-                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 10))
+                    .foregroundStyle(.white.opacity(0.85))
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .glassEffect(.regular, in: Capsule())
             }
         case .failed(let message):
-            VStack(spacing: 14) {
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .font(.largeTitle)
-                    .foregroundStyle(.yellow)
-                Text("Couldn't start \(game.displayName)")
-                    .font(RetroPlayFont.titleFace(.title3))
-                    .multilineTextAlignment(.center)
-                    .foregroundStyle(.white)
-                    .retroPlayTitleGlitch("Couldn't start \(game.displayName)")
+            ContentUnavailableView {
+                Label {
+                    Text("Couldn't start \(game.displayName)")
+                        .font(RetroPlayFont.titleFace(.title3))
+                        .foregroundStyle(.white)
+                        .retroPlayTitleGlitch("Couldn't start \(game.displayName)")
+                } icon: {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.yellow)
+                }
+            } description: {
                 Text(message)
                     .font(RetroPlayFont.subheadline)
                     .foregroundStyle(.white.opacity(0.75))
-                    .multilineTextAlignment(.center)
+            } actions: {
                 Button("Back to Library") { dismiss() }
                     .buttonStyle(.glassProminent)
+                    .controlSize(.large)
+                    .buttonBorderShape(.capsule)
             }
-            .padding(24)
+            .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: 420)
-            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20))
+            .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 28, style: .continuous))
             .padding()
         }
     }
@@ -741,7 +748,7 @@ public struct PlayView: View {
             .foregroundStyle(.white)
             .padding(.horizontal, 14)
             .padding(.vertical, 8)
-            .background(.ultraThinMaterial, in: Capsule())
+            .glassEffect(.regular, in: Capsule())
             .allowsHitTesting(false)
     }
 
