@@ -29,6 +29,10 @@ struct LibraryCoverFlowView<Header: View>: View {
     var gameIndexByID: [UUID: Int]? = nil
     /// Reads covers near the middle one ahead of time (the index shown, and how far either way).
     var prefetchCovers: (_ index: Int, _ reach: Int) -> Void = { _, _ in }
+    /// The library's safe-area size with the navigation bar at rest, held across search.
+    var restPage: LibraryRestPage? = nil
+    /// Reports vertical scroll phase changes so the root locks the resting page size.
+    var onScrollPhase: ((ScrollPhase) -> Void)? = nil
     @ViewBuilder let header: () -> Header
 
     @Environment(\.colorScheme) private var colorScheme
@@ -52,7 +56,6 @@ struct LibraryCoverFlowView<Header: View>: View {
     @State private var tracker = CoverFlowScrollTracker()
     @State private var scene = CoverFlowScene()
     @State private var tickPlayer = CoverFlowTickPlayer()
-    @State private var page: Page?
     @State private var pageHold = CoverFlowPageHold()
     @State private var pagePosition = ScrollPosition()
     @Environment(\.verticalSizeClass) private var verticalSizeClass
@@ -101,16 +104,12 @@ struct LibraryCoverFlowView<Header: View>: View {
         #if DEBUG
         let _ = LibraryWorkProbe.coverFlow += 1
         #endif
-        // The page is laid out for the size it's held at (`page`), not followed frame by frame:
-        // as the bar above grows and shrinks (the search field showing or hiding, the title
-        // collapsing) the page just slides, and nothing in it is laid out again.
+        // The page is laid out for the resting size held by the root (`restPage`), not followed
+        // frame by frame: as the bar above grows and shrinks (the search field showing or hiding,
+        // the title collapsing) the page just slides, and nothing in it is laid out again.
         Color.clear
-            .onGeometryChange(for: Page.self) { proxy in
-                Page(width: proxy.size.width, height: proxy.size.height,
-                     top: proxy.safeAreaInsets.top, bottom: proxy.safeAreaInsets.bottom)
-            } action: { pageChanged(to: $0) }
             .overlay {
-                if let page {
+                if let page = restPage {
                     content(page)
                 }
             }
@@ -151,33 +150,8 @@ struct LibraryCoverFlowView<Header: View>: View {
         .sensoryFeedback(.selection, trigger: scrollStepCount)
     }
 
-    /// The size and safe area the page is laid out for.
-    private struct Page: Equatable {
-        var width: CGFloat
-        var height: CGFloat
-        var top: CGFloat
-        var bottom: CGFloat
-    }
-
-    /// Takes a new page size, except one where only the bar above moved after the page was
-    /// pulled: that's the search field or the large title coming and going, which slides the
-    /// page without changing what fits on it. Before any pull it's the title settling as its
-    /// subtitle comes in, taken once it holds.
-    private func pageChanged(to new: Page) {
-        guard let old = page,
-              // The bar's move nudges the other edges by a point or so as it rounds.
-              abs(new.width - old.width) < 0.5, abs(new.bottom - old.bottom) < 3,
-              abs((new.height + new.top + new.bottom) - (old.height + old.top + old.bottom)) < 3
-        else {
-            page = new
-            pageHold.reset()
-            return
-        }
-        if new != old { pageHold.settle { page = new } }
-    }
-
     @ViewBuilder
-    private func content(_ page: Page) -> some View {
+    private func content(_ page: LibraryRestPage) -> some View {
         #if DEBUG
         let _ = LibraryWorkProbe.pagePasses += 1
         #endif
@@ -259,12 +233,14 @@ struct LibraryCoverFlowView<Header: View>: View {
         // pulls down, as the grid does, to show the search field under the title. The covers
         // swipe only sideways, so a pull down that starts on them moves the page.
         .scrollBounceBehavior(.always, axes: .vertical)
-        // Nothing past the page: a push up comes back to rest, so the big title stays big.
+        // Nothing past the page: a push up comes back to rest so the big title stays big,
+        // while pulls down pass through untouched so UIKit snaps the search field cleanly.
         .scrollTargetBehavior(CoverFlowPageRest(visibleHeight: page.height + bottomRoom, hold: pageHold))
         .scrollPosition($pagePosition)
         // A hard push up can carry the page past rest as the bar grows back, and the search
         // field then stops part way out: once it stops, the page goes on to rest.
         .onScrollPhaseChange { _, phase in
+            onScrollPhase?(phase)
             if let rest = pageHold.phase(phase) {
                 withAnimation(.smooth(duration: 0.25)) { pagePosition.scrollTo(y: rest) }
             }
@@ -665,81 +641,48 @@ final class CoverFlowScrollTracker: @unchecked Sendable {
 
 /// Cover Flow's page ends where it's seen at rest: a push up lands back at rest (the bar
 /// would otherwise keep its big title collapsed there), past it only by what large text adds.
-/// Pulls down are left alone, so they show the search field and a push up hides it again.
+/// Pulls down are left untouched so UIKit's native search-bar snapping finishes cleanly.
 struct CoverFlowPageRest: ScrollTargetBehavior {
     /// The page's scroll view's height with the bar at rest (the big title, no search field).
     let visibleHeight: CGFloat
     let hold: CoverFlowPageHold
 
     func updateTarget(_ target: inout ScrollTarget, context: TargetContext) {
-        // Targets count from the top under the bar as it is now: the page at rest is the
-        // difference between that bar and the bar at rest (the search field's height while it
-        // shows, the title's collapse if it has started). The bar takes what the scroll view
-        // gives up, so its height is read from this context's, as it is now: the bar's height
-        // as reported after the frame lags a fast push, which collapses it at once.
-        // (`CoverFlow.PageRest.target`: never above the top by more than brings a collapsed bar
-        // back to rest, so fast swipes don't leave the page pulled down.)
-        target.rect.origin.y = CGFloat(CoverFlow.PageRest.target(
-            proposed: Double(target.rect.minY),
+        let proposed = Double(target.rect.minY)
+        let clamped = CoverFlow.PageRest.target(
+            proposed: proposed,
             visibleHeight: Double(visibleHeight),
             containerHeight: Double(context.containerSize.height),
             contentHeight: Double(context.contentSize.height)
-        ))
+        )
+        if clamped != proposed {
+            target.rect.origin.y = CGFloat(clamped)
+        }
         hold.released(velocity: context.velocity.dy, visibleHeight: visibleHeight)
     }
 }
 
-/// Whether the page has been pulled since it took its size (a reference, so the scrolling
-/// doesn't run the view again). Once it has, the bar's height is the pull's doing (the search
-/// field showing, the title collapsed), not a new size for the page.
+/// Tracks whether the last vertical release on Cover Flow was a push up, so if a hard push up
+/// carried past rest into the search bar it finishes returning to rest once scrolling goes idle.
 @MainActor
 final class CoverFlowPageHold {
-    private(set) var pulled = false
-    /// A bar height waiting to be taken, if no pull starts first.
-    private var waiting: Task<Void, Never>?
-
     /// The page's height at rest, if the last release was a push up (it comes to rest there).
     nonisolated(unsafe) private var pushRest: CGFloat?
     /// The page's scroll view's height as it is now (the bar takes the rest).
     var container: CGFloat = 0
 
     func phase(_ phase: ScrollPhase) -> CGFloat? {
-        guard phase.isScrolling else {
-            // A push up that stopped with the bar past rest (the search field part way out).
-            defer { pushRest = nil }
-            guard phase == .idle else { return nil }
-            return CoverFlow.PageRest.goOn(pushRest: pushRest.map { Double($0) }, container: Double(container))
-                .map { CGFloat($0) }
-        }
-        pulled = true
-        waiting?.cancel()
-        return nil
+        guard !phase.isScrolling else { return nil }
+        defer { pushRest = nil }
+        guard phase == .idle else { return nil }
+        return CoverFlow.PageRest.goOn(pushRest: pushRest.map { Double($0) }, container: Double(container))
+            .map { CGFloat($0) }
     }
 
     /// A swipe was let go: a push up (`velocity` > 0) comes back to the page at rest.
     nonisolated func released(velocity: CGFloat, visibleHeight: CGFloat) {
         pushRest = CoverFlow.PageRest.pushRest(velocity: Double(velocity), visibleHeight: Double(visibleHeight))
             .map { CGFloat($0) }
-    }
-
-    /// The page took a new size (the window changed): the bar's height counts again until
-    /// the next pull.
-    func reset() {
-        pulled = false
-        waiting?.cancel()
-    }
-
-    /// Takes a bar height that holds for a moment with no pull: the title settling as its
-    /// subtitle comes in. A pull's first frame comes before its scroll phase does; the pull
-    /// cancels it.
-    func settle(_ take: @escaping @MainActor () -> Void) {
-        guard !pulled else { return }
-        waiting?.cancel()
-        waiting = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .milliseconds(300))
-            guard !Task.isCancelled, let self, !self.pulled else { return }
-            take()
-        }
     }
 }
 

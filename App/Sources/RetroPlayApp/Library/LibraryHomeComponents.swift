@@ -491,3 +491,100 @@ extension View {
             )
     }
 }
+
+// MARK: - Scroll page geometry
+
+/// The library's safe-area size and insets with the navigation bar at rest (large title,
+/// search field hidden). Bar-only moves during scrolling don't change the window's total height,
+/// so the library keeps its resting height while pulling down search, collapsing the title, or
+/// returning from active search.
+struct LibraryRestPage: Equatable {
+    var width: CGFloat
+    var height: CGFloat
+    var top: CGFloat
+    var bottom: CGFloat
+
+    /// True when only the navigation bar above changed height (search showing/hiding or title
+    /// collapsing) rather than the window changing size or orientation.
+    func isBarOnlyChange(to new: Self) -> Bool {
+        // The bar's move nudges the other edges by a point or so as it rounds.
+        abs(new.width - width) < 0.5
+            && abs(new.bottom - bottom) < 3
+            && abs((new.height + new.top + new.bottom) - (height + top + bottom)) < 3
+    }
+}
+
+/// Tracks whether the library has been scrolled or searched since it last took its window size
+/// (a reference, so scrolling doesn't re-evaluate the view). Before the first scroll, a bar
+/// height that holds for a moment (e.g. the subtitle arriving on launch) updates the resting
+/// page; once scrolled or searched, bar moves are the pull's doing and don't overwrite the
+/// resting height. Resting pages are remembered per window size so rotating back to a seen
+/// orientation restores its resting height even if the bar is temporarily expanded during rotation.
+@MainActor
+final class LibraryRestPageHold {
+    private(set) var pulled = false
+    private var waiting: Task<Void, Never>?
+    private var remembered: [LibraryRestPage] = []
+
+    func updatePage(
+        _ current: LibraryRestPage?,
+        to new: LibraryRestPage,
+        apply: @escaping @MainActor (LibraryRestPage) -> Void
+    ) {
+        guard let old = current, old.isBarOnlyChange(to: new) else {
+            if let saved = remembered.first(where: { $0.isBarOnlyChange(to: new) }) {
+                apply(saved)
+                markPulled()
+                return
+            }
+            remember(new)
+            apply(new)
+            pulled = false
+            waiting?.cancel()
+            return
+        }
+        if new != old {
+            settle { [weak self] in
+                self?.remember(new)
+                apply(new)
+            }
+        } else {
+            waiting?.cancel()
+        }
+    }
+
+    func phase(_ phase: ScrollPhase) {
+        if phase.isScrolling {
+            markPulled()
+        }
+    }
+
+    func markPulled() {
+        pulled = true
+        waiting?.cancel()
+    }
+
+    func reset() {
+        pulled = false
+        waiting?.cancel()
+        remembered.removeAll()
+    }
+
+    private func remember(_ page: LibraryRestPage) {
+        if let index = remembered.firstIndex(where: { $0.isBarOnlyChange(to: page) }) {
+            remembered[index] = page
+        } else {
+            remembered.append(page)
+        }
+    }
+
+    private func settle(_ take: @escaping @MainActor () -> Void) {
+        guard !pulled else { return }
+        waiting?.cancel()
+        waiting = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(300))
+            guard !Task.isCancelled, let self, !self.pulled else { return }
+            take()
+        }
+    }
+}

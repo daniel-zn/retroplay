@@ -62,6 +62,9 @@ public struct RetroPlayRootView: View {
     @State private var lastPlayed: [UUID: Date] = [:]
     @State private var sortCache = LibrarySortCache()
     @State private var activityTask: Task<Void, Never>?
+    /// Safe-area size with the navigation bar at rest, held across search and short filters.
+    @State private var libraryRestPage: LibraryRestPage?
+    @State private var libraryPageHold = LibraryRestPageHold()
 
     public init() {
         #if DEBUG
@@ -259,6 +262,7 @@ public struct RetroPlayRootView: View {
         )) { _ in
             RetroPlayFont.applyUIKitAppearance()
             RetroPlayNavigationBarChrome.apply(colorScheme: colorScheme, force: true)
+            libraryPageHold.reset()
         }
         // Back from a game (it auto-saved) or the library changed: refresh "last played".
         .onChange(of: playGame) { _, game in
@@ -267,7 +271,8 @@ public struct RetroPlayRootView: View {
                 showPendingImportResults()
             }
         }
-        .onChange(of: store.games) { _, _ in
+        .onChange(of: store.games) { old, new in
+            if old.isEmpty != new.isEmpty { libraryPageHold.reset() }
             refreshActivity()
             coverCache.forgetMissing()
             updateBoxArt()
@@ -367,6 +372,10 @@ public struct RetroPlayRootView: View {
                     ScrollView {
                         LibraryOnboardingView { openImporter(.games) }
                             .padding(.top, 12)
+                            .frame(minHeight: libraryRestPage?.height ?? 0, alignment: .top)
+                    }
+                    .onScrollPhaseChange { _, phase in
+                        libraryPageHold.phase(phase)
                     }
                 } else {
                     // Sorted once per pass (the headers below are run again as the covers move).
@@ -389,7 +398,9 @@ public struct RetroPlayRootView: View {
                             artRevision: coverCache.revision,
                             gamesRevision: gamesRevision,
                             gameIndexByID: gameIndexByID,
-                            prefetchCovers: { coverCache.prefetch(around: $0, in: games, reach: $1) }
+                            prefetchCovers: { coverCache.prefetch(around: $0, in: games, reach: $1) },
+                            restPage: libraryRestPage,
+                            onScrollPhase: { libraryPageHold.phase($0) }
                         ) {
                             if games.isEmpty {
                                 EmptyFilterView(
@@ -410,6 +421,9 @@ public struct RetroPlayRootView: View {
                             lastPlayed: lastPlayed,
                             missingGameIDs: store.missingGameIDs,
                             controllerNavigation: true,
+                            filter: systemTab,
+                            minHeight: libraryRestPage?.height ?? 0,
+                            onScrollPhase: { libraryPageHold.phase($0) },
                             gameIndexByID: gameIndexByID,
                             prefetchCovers: { coverCache.prefetch(around: $0, in: games, reach: $1) }
                         ) {
@@ -432,6 +446,19 @@ public struct RetroPlayRootView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background {
+                Color.clear
+                    .onGeometryChange(for: LibraryRestPage.self) { proxy in
+                        LibraryRestPage(
+                            width: proxy.size.width,
+                            height: proxy.size.height,
+                            top: proxy.safeAreaInsets.top,
+                            bottom: proxy.safeAreaInsets.bottom
+                        )
+                    } action: { new in
+                        libraryPageHold.updatePage(libraryRestPage, to: new) { libraryRestPage = $0 }
+                    }
+            }
             .background(RetroPlayTheme.canvas(for: colorScheme))
             // iOS's large title (collapsing into the bar as the library scrolls; inline in
             // landscape), with the game count under it.
@@ -447,6 +474,9 @@ public struct RetroPlayRootView: View {
                 prompt: "Games"
             )
             .searchFocused($searchFocused)
+            .onChange(of: isSearching) { _, searching in
+                if searching { libraryPageHold.markPulled() }
+            }
             .onSubmit(of: .search) { recordSearch() }
             .toolbar {
                 // Import first (adds to the library), then the filter, and Settings at the edge,

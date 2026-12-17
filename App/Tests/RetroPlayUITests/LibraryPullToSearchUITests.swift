@@ -202,15 +202,63 @@ final class LibraryPullToSearchUITests: XCTestCase {
 
     /// Command-F on a hardware keyboard puts the cursor in the search field, in both layouts.
     @MainActor
-    func testCommandFSearchesTheGrid() { expectCommandFSearches("grid") }
+    func testCommandFSearchesTheLibrary() {
+        // Test both layouts in one app launch (switching via Settings) because terminating
+        // an app with an active keyboard session leaves the Simulator's remote text-editing
+        // daemon wedged for a subsequent launch's Command-F presses.
+        let app = launch([])
+        let query = waitForLibrary(app, "initial")
+        let coverFlowMarker = app.descendants(matching: .any)["coverFlow.position"].firstMatch
+        let startsInCoverFlow = coverFlowMarker.exists
+        let firstLayout = startsInCoverFlow ? "coverFlow" : "grid"
+        let firstTitle = startsInCoverFlow ? "Cover Flow" : "Grid"
+        let secondLayout = startsInCoverFlow ? "grid" : "coverFlow"
+        let secondTitle = startsInCoverFlow ? "Grid" : "Cover Flow"
+
+        func cancelSearch(_ layout: String) {
+            let cancel = app.buttons.matching(NSPredicate(format: "label ==[c] %@ OR label ==[c] %@", "Cancel", "Close")).firstMatch
+            XCTAssertTrue(cancel.waitForExistence(timeout: 5), "\(layout): no Cancel button")
+            cancel.tap()
+            let settings = app.navigationBars.buttons["library.settings"].firstMatch
+            XCTAssertTrue(waitFor("isHittable == true", settings, timeout: 10), "\(layout): library didn't return after Cancel")
+        }
+
+        func switchLayout(to title: String, expectCoverFlow: Bool) {
+            let settings = app.navigationBars.buttons["library.settings"].firstMatch
+            settings.tap()
+            let settingsBar = app.navigationBars.matching(NSPredicate(format: "identifier ==[c] %@", "Settings")).firstMatch
+            XCTAssertTrue(settingsBar.waitForExistence(timeout: 15), "Settings didn't open")
+            let choice = app.buttons.labelled(title)
+            for _ in 0..<5 where !(choice.exists && choice.isHittable) {
+                app.swipeUp()
+            }
+            XCTAssertTrue(choice.waitForExistence(timeout: 5) && choice.isHittable, "Settings: no \(title) layout choice")
+            choice.tap()
+            let window = app.windows.firstMatch
+            window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.085))
+                .press(forDuration: 0.1, thenDragTo: window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.95)))
+            XCTAssertTrue(settingsBar.waitForNonExistence(timeout: 10), "Settings didn't close")
+            XCTAssertTrue(waitFor("isHittable == true", settings, timeout: 10), "\(title): library didn't return")
+            if expectCoverFlow {
+                XCTAssertTrue(coverFlowMarker.waitForExistence(timeout: 10), "layout didn't switch to Cover Flow")
+            } else {
+                XCTAssertTrue(coverFlowMarker.waitForNonExistence(timeout: 10), "layout didn't switch to Grid")
+            }
+        }
+
+        expectCommandFSearches(app, query: query, layout: firstLayout)
+        cancelSearch(firstLayout)
+        switchLayout(to: secondTitle, expectCoverFlow: !startsInCoverFlow)
+        expectCommandFSearches(app, query: query, layout: secondLayout)
+        // Restore the starting layout so later tests that don't pass -retroplay.libraryLayout
+        // see the same persisted default.
+        cancelSearch(secondLayout)
+        switchLayout(to: firstTitle, expectCoverFlow: startsInCoverFlow)
+        app.terminate()
+    }
 
     @MainActor
-    func testCommandFSearchesCoverFlow() { expectCommandFSearches("coverFlow") }
-
-    @MainActor
-    private func expectCommandFSearches(_ layout: String) {
-        let app = launch(["-retroplay.libraryLayout", layout])
-        let query = waitForLibrary(app, layout)
+    private func expectCommandFSearches(_ app: XCUIApplication, query: String, layout: String) {
         let field = app.searchFields.firstMatch
         // The Simulator can drop the first key event after a launch (it connects its hardware
         // keyboard then), so up to three presses; the count is logged.
@@ -225,6 +273,5 @@ final class LibraryPullToSearchUITests: XCTestCase {
         app.typeText(query)
         let results = app.staticTexts.matching(NSPredicate(format: "label ENDSWITH[c] %@ OR label ENDSWITH[c] %@", "Result", "Results")).firstMatch
         XCTAssertTrue(results.waitForExistence(timeout: 10), "\(layout): typing after Command-F didn't search")
-        app.terminate()
     }
 }

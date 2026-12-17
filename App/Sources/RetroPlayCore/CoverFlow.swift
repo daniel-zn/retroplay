@@ -240,10 +240,12 @@ public enum CoverFlow {
     /// Where Cover Flow's page (a vertical scroll under the navigation bar) comes to rest. All
     /// heights in points; offsets count from the top under the bar as it is now.
     public enum PageRest {
-        /// The page's scroll target: a push up lands back at rest (the bar would otherwise keep
-        /// its big title collapsed there), past it only by what large text adds
-        /// (`contentHeight` over `visibleHeight`), and never above the top by more than what
-        /// brings a collapsed bar back to rest.
+        /// The page's scroll target: when the bar has collapsed (`end < 0`), snap back to rest so
+        /// a push up keeps the big title and fast swipes while collapsed can't overshoot into
+        /// search over the title. Otherwise (`end >= 0`, at rest or with search partway/fully
+        /// revealed), cap pushes up at `end` while leaving pulls down (`proposed <= end`)
+        /// untouched so UIKit's native search-bar snapping finishes either fully hidden or fully
+        /// shown.
         ///
         /// - `visibleHeight`: the page's scroll view's height with the bar at rest (the big
         ///   title, no search field).
@@ -252,10 +254,8 @@ public enum CoverFlow {
         public static func target(proposed: Double, visibleHeight: Double,
                                   containerHeight: Double, contentHeight: Double) -> Double {
             let end = visibleHeight - containerHeight + max(0, contentHeight - visibleHeight)
-            // Above the top only by what brings a collapsed bar back to rest: a target set above
-            // it while the bar collapsed is kept as the bar grows back (fast swipes, the search
-            // field showing with it), so the page would come to rest pulled down.
-            return min(max(proposed, min(0, end)), end)
+            if end < 0 { return end }
+            return min(proposed, end)
         }
 
         /// The page's height at rest to come back to, if a swipe let go at `velocity` was a

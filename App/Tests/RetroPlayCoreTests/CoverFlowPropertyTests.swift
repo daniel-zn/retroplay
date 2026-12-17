@@ -221,73 +221,75 @@ final class CoverFlowPropertyTests: XCTestCase {
         }
     }
 
-    // MARK: The page's rest under the bar (ffecf8f, 22ac2fc, ad40c4d, 91da2ea)
+    // MARK: Page rest under the navigation bar
 
-    /// Heights a page could have: the scroll view at rest and now (the bar collapsed, at rest or with the search field out), the content up to large text's extra.
-    private func page(_ g: inout PropertyGenerator) -> (visible: Double, container: Double, content: Double) {
-        let visible = g.double(300...1000)
-        let container = visible + g.double(-120...120)
-        let content = g.bool() ? visible * g.double(0.5...1) : visible + g.double(0...600)
-        return (visible, container, content)
-    }
-
-    /// For any proposed offset and bar height, the page comes to rest between the top (less only what brings a collapsed bar back) and its end; it is never left pulled down.
-    func testPageRestsWithinItsBounds() {
+    /// When the bar is at rest or search is revealed (`end >= 0`), pulls down (`proposed <= end`) pass through untouched so UIKit snaps search cleanly; pushes up cap at `end`; when the bar is collapsed (`end < 0`), the target snaps back to `end`.
+    func testPageTargetPreservesPullsDownAndSnapsCollapsedBarToRest() {
         forAll { g in
-            let p = page(&g)
-            let proposed = g.double(-800...1400)
-            let end = p.visible - p.container + max(0, p.content - p.visible)
-            let target = CoverFlow.PageRest.target(proposed: proposed, visibleHeight: p.visible,
-                                                   containerHeight: p.container, contentHeight: p.content)
-            XCTAssertLessThanOrEqual(target, end + 1e-9)
-            XCTAssertGreaterThanOrEqual(target, min(0, end) - 1e-9, "pulled down: \(target) for \(p)")
-            // An offset already inside the bounds is kept.
-            if proposed >= min(0, end), proposed <= end { XCTAssertEqual(target, proposed) }
-        }
-    }
-
-    /// A page with nothing to scroll comes back to rest from any push up past rest, and from anywhere at all while the bar is collapsed, so the big title stays big.
-    func testPushUpWithNothingToScrollComesBackToRest() {
-        forAll { g in
-            let visible = g.double(300...1000)
-            let content = visible * g.double(0.3...1)
+            let visible = g.double(250...1000)
             let container = visible + g.double(-120...120)
-            let rest = visible - container
-            let proposed = container > visible ? g.double(-800...1400) : rest + g.double(0...1400)
-            let target = CoverFlow.PageRest.target(proposed: proposed, visibleHeight: visible,
-                                                   containerHeight: container, contentHeight: content)
-            XCTAssertEqual(target, rest, accuracy: 1e-9, "proposed \(proposed)")
-        }
-    }
-
-    /// Settling twice gives the same rest: a target the system sends back again (it asks many times during an animation) stays put.
-    func testPageRestIsStable() {
-        forAll { g in
-            let p = page(&g)
-            func settle(_ y: Double) -> Double {
-                CoverFlow.PageRest.target(proposed: y, visibleHeight: p.visible, containerHeight: p.container, contentHeight: p.content)
-            }
-            let once = settle(g.double(-800...1400))
-            XCTAssertEqual(settle(once), once)
-        }
-    }
-
-    /// Any push up that stops with the bar past rest goes on exactly to rest; one stopped at rest, or any pull, is left alone.
-    func testHardPushGoesOnToRest() throws {
-        try forAll { g in
-            let visible = g.double(300...1000)
-            let velocity = g.double(-10...10)
-            let container = visible + g.double(-200...20)
-            let rest = CoverFlow.PageRest.pushRest(velocity: velocity, visibleHeight: visible)
-            XCTAssertEqual(rest != nil, velocity > 0)
-            let more = CoverFlow.PageRest.goOn(pushRest: rest, container: container)
-            if let rest, container < rest - 0.5 {
-                let amount = try XCTUnwrap(more)
-                XCTAssertGreaterThan(amount, 0.5)
-                XCTAssertEqual(container + amount, rest, accuracy: 1e-9)
+            let content = visible + (g.bool(0.3) ? g.double(0...300) : 0)
+            let proposed = g.double(-400...600)
+            let target = CoverFlow.PageRest.target(
+                proposed: proposed,
+                visibleHeight: visible,
+                containerHeight: container,
+                contentHeight: content
+            )
+            let end = visible - container + max(0, content - visible)
+            if end < 0 {
+                XCTAssertEqual(target, end, accuracy: 1e-9, "collapsed bar didn't snap to rest: \(target) vs \(end)")
+            } else if proposed <= end {
+                XCTAssertEqual(target, proposed, accuracy: 1e-9, "pull down was clamped: \(proposed) → \(target) (end \(end))")
             } else {
-                XCTAssertNil(more, "velocity \(velocity), container \(container)")
+                XCTAssertEqual(target, end, accuracy: 1e-9, "push up passed rest: \(target) vs \(end)")
             }
+        }
+    }
+
+    /// A push up while the bar is collapsed or search is open returns to rest when content fits on screen.
+    func testPushUpAlwaysReturnsToRestWhenPageFits() {
+        forAll { g in
+            let visible = g.double(300...1000)
+            let container = visible + g.double(-100...120)
+            let push = g.double(0...500) + max(0, visible - container)
+            let target = CoverFlow.PageRest.target(
+                proposed: push,
+                visibleHeight: visible,
+                containerHeight: container,
+                contentHeight: visible
+            )
+            XCTAssertEqual(target, visible - container, accuracy: 1e-9)
+        }
+    }
+
+    /// Only a push up (positive velocity) arms the post-release return to rest; a pull leaves it unarmed.
+    func testOnlyAPushUpArmsTheReturnToRest() {
+        forAll { g in
+            let visible = g.double(300...1000)
+            let velocity = g.bool(0.2) ? 0 : g.double(-10...10)
+            let armed = CoverFlow.PageRest.pushRest(velocity: velocity, visibleHeight: visible)
+            if velocity > 0 {
+                XCTAssertEqual(armed, visible)
+            } else {
+                XCTAssertNil(armed)
+            }
+        }
+    }
+
+    /// A push up that stopped with the bar past rest scrolls on by the shortfall; at or above rest it does nothing.
+    func testGoOnAdvancesOnlyWhenStoppedPastRest() {
+        forAll { g in
+            let rest = g.double(300...1000)
+            let delta = g.double(-120...120)
+            let container = rest + delta
+            let move = CoverFlow.PageRest.goOn(pushRest: rest, container: container)
+            if delta < -0.5 {
+                XCTAssertEqual(move ?? .nan, -delta, accuracy: 1e-9)
+            } else {
+                XCTAssertNil(move)
+            }
+            XCTAssertNil(CoverFlow.PageRest.goOn(pushRest: nil, container: container))
         }
     }
 }

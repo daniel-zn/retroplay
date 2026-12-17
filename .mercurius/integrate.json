@@ -31,12 +31,15 @@
           {
             "paths": [
               "App/Sources/RetroPlayApp/Library/**",
-              "App/Sources/RetroPlayApp/AppEntry.swift"
+              "App/Sources/RetroPlayApp/AppEntry.swift",
+              "App/Sources/RetroPlayCore/CoverFlow.swift"
             ],
             "tests": [
               "LibraryTopBarUITests",
               "CoverFlowTapUITests",
-              "LibraryFastSwipeUITests"
+              "LibraryFastSwipeUITests",
+              "LibraryPullToSearchUITests",
+              "LibrarySearchBarStateUITests"
             ]
           },
           {
