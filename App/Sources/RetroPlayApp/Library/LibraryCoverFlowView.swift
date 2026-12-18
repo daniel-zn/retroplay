@@ -31,6 +31,8 @@ struct LibraryCoverFlowView<Header: View>: View {
     var prefetchCovers: (_ index: Int, _ reach: Int) -> Void = { _, _ in }
     /// The library's safe-area size with the navigation bar at rest, held across search.
     var restPage: LibraryRestPage? = nil
+    /// Observed compact-height search drawer height for release-time snapping in landscape.
+    var compactSearchDrawerHeight: CGFloat = 0
     /// Reports vertical scroll phase changes so the root locks the resting page size.
     var onScrollPhase: ((ScrollPhase) -> Void)? = nil
     @ViewBuilder let header: () -> Header
@@ -235,13 +237,19 @@ struct LibraryCoverFlowView<Header: View>: View {
         .scrollBounceBehavior(.always, axes: .vertical)
         // Nothing past the page: a push up comes back to rest so the big title stays big,
         // while pulls down pass through untouched so UIKit snaps the search field cleanly.
-        .scrollTargetBehavior(CoverFlowPageRest(visibleHeight: page.height + bottomRoom, hold: pageHold))
+        // In compact height (landscape iPhone), snap half-open search drawer releases instead.
+        .scrollTargetBehavior(CoverFlowPageRest(
+            visibleHeight: page.height + bottomRoom,
+            compact: verticalSizeClass == .compact,
+            drawerHeight: compactSearchDrawerHeight,
+            hold: pageHold
+        ))
         .scrollPosition($pagePosition)
         // A hard push up can carry the page past rest as the bar grows back, and the search
         // field then stops part way out: once it stops, the page goes on to rest.
         .onScrollPhaseChange { _, phase in
             onScrollPhase?(phase)
-            if let rest = pageHold.phase(phase) {
+            if verticalSizeClass != .compact, let rest = pageHold.phase(phase) {
                 withAnimation(.smooth(duration: 0.25)) { pagePosition.scrollTo(y: rest) }
             }
         }
@@ -645,10 +653,24 @@ final class CoverFlowScrollTracker: @unchecked Sendable {
 struct CoverFlowPageRest: ScrollTargetBehavior {
     /// The page's scroll view's height with the bar at rest (the big title, no search field).
     let visibleHeight: CGFloat
+    let compact: Bool
+    let drawerHeight: CGFloat
     let hold: CoverFlowPageHold
 
     func updateTarget(_ target: inout ScrollTarget, context: TargetContext) {
         let proposed = Double(target.rect.minY)
+        if compact {
+            let snapped = CoverFlow.PageRest.compactSearchTarget(
+                proposed: proposed,
+                visibleHeight: Double(visibleHeight),
+                containerHeight: Double(context.containerSize.height),
+                drawerHeight: Double(drawerHeight)
+            )
+            if snapped != proposed {
+                target.rect.origin.y = CGFloat(snapped)
+            }
+            return
+        }
         let clamped = CoverFlow.PageRest.target(
             proposed: proposed,
             visibleHeight: Double(visibleHeight),

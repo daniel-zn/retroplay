@@ -292,4 +292,33 @@ final class CoverFlowPropertyTests: XCTestCase {
             XCTAssertNil(CoverFlow.PageRest.goOn(pushRest: nil, container: container))
         }
     }
+
+    /// In compact height, any release that would land strictly mid-drawer snaps to fully hidden or
+    /// fully shown; scrolling into content, overscrolling past fully open, or non-drawer states
+    /// pass through untouched.
+    func testCompactSearchTargetSnapsOnlyMidDrawerLandings() {
+        forAll { g in
+            let visible = g.double(220...450)
+            let drawer = g.double(36...80)
+            let reveal = g.double(-10...(drawer + 10))
+            let container = visible - reveal
+            let proposed = g.double(-150...300)
+            let target = CoverFlow.PageRest.compactSearchTarget(
+                proposed: proposed,
+                visibleHeight: visible,
+                containerHeight: container,
+                drawerHeight: drawer
+            )
+            let inDrawerBand = reveal >= -1 && reveal <= drawer + 4
+            let finalReveal = reveal - proposed
+            if inDrawerBand && finalReveal > 1 && finalReveal < drawer - 1 {
+                let expected = finalReveal < drawer * 0.5 ? reveal : -(drawer - reveal)
+                XCTAssertEqual(target, expected, accuracy: 1e-9)
+                let settledReveal = reveal - target
+                XCTAssertTrue(abs(settledReveal) < 1e-9 || abs(settledReveal - drawer) < 1e-9)
+            } else {
+                XCTAssertEqual(target, proposed, accuracy: 1e-9)
+            }
+        }
+    }
 }

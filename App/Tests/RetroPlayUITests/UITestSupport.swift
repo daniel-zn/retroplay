@@ -32,9 +32,23 @@ extension XCTestCase {
     }
 
     /// Waits until `format` (a predicate on the element, "isHittable == true") holds.
+    /// Polls in a plain loop rather than `XCTNSPredicateExpectation`, which under load can
+    /// spend 7–10 s capturing element debug descriptions on a false poll and burn the wait.
     func waitFor(_ format: String, _ element: XCUIElement, timeout: TimeInterval) -> Bool {
-        let expectation = XCTNSPredicateExpectation(predicate: NSPredicate(format: format), object: element)
-        return XCTWaiter().wait(for: [expectation], timeout: timeout) == .completed
+        let predicate = NSPredicate(format: format)
+        return waitUntil(timeout: timeout) {
+            element.exists && predicate.evaluate(with: element)
+        }
+    }
+
+    /// Polls `condition` until it holds or `timeout` elapses.
+    func waitUntil(timeout: TimeInterval, _ condition: () -> Bool) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while !condition() {
+            if Date() >= deadline { return false }
+            usleep(150_000)
+        }
+        return true
     }
 
     /// Waits until `element` stops moving (a drag's scroll or an animation has settled): the

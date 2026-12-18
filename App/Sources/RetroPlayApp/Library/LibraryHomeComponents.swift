@@ -523,6 +523,14 @@ struct LibraryRestPage: Equatable {
     var top: CGFloat
     var bottom: CGFloat
 
+    /// Returns this page adjusted for a search drawer that is `reveal` points open, keeping the
+    /// total window height (`height + top + bottom`) invariant so orientation changes that open
+    /// the search bar still record the true search-hidden resting height.
+    func withoutSearchDrawer(_ reveal: CGFloat) -> Self {
+        guard reveal > 0.5, top > reveal else { return self }
+        return LibraryRestPage(width: width, height: height + reveal, top: top - reveal, bottom: bottom)
+    }
+
     /// True when only the navigation bar above changed height (search showing/hiding or title
     /// collapsing) rather than the window changing size or orientation.
     func isBarOnlyChange(to new: Self) -> Bool {
@@ -537,44 +545,100 @@ struct LibraryRestPage: Equatable {
 /// (a reference, so scrolling doesn't re-evaluate the view). Before the first scroll, a bar
 /// height that holds for a moment (e.g. the subtitle arriving on launch) updates the resting
 /// page; once scrolled or searched, bar moves are the pull's doing and don't overwrite the
-/// resting height. Resting pages are remembered per window size so rotating back to a seen
-/// orientation restores its resting height even if the bar is temporarily expanded during rotation.
+/// resting height. Resting pages are remembered per window size and normalized against any
+/// open search drawer so rotating into landscape (where UIKit can open the search bar) still
+/// keeps enough scrollable height to hide the search bar cleanly.
 @MainActor
 final class LibraryRestPageHold {
     private(set) var pulled = false
+    private var scrolling = false
     private var waiting: Task<Void, Never>?
     private var remembered: [LibraryRestPage] = []
+    private var latestRaw: LibraryRestPage?
+
+    /// Height currently added by an open search drawer below the title row; injectable for tests.
+    var searchDrawerHeight: @MainActor () -> CGFloat = { 0 }
+    /// Observed compact-height search drawer height (`rest.height - raw.height` while settled with
+    /// the search drawer open). Reset on Dynamic Type changes.
+    private(set) var compactDrawerHeight: CGFloat = 0
+
+    func attachNavigationHost(_ navigationController: UINavigationController, viewController: UIViewController) {
+        searchDrawerHeight = { [weak navigationController, weak viewController] in
+            guard let navigationController, let viewController else { return 0 }
+            return RetroPlayNavigationBarChrome.revealedSearchDrawerHeight(
+                in: navigationController,
+                item: viewController.navigationItem
+            )
+        }
+    }
 
     func updatePage(
         _ current: LibraryRestPage?,
         to new: LibraryRestPage,
+        isSearching: Bool = false,
+        compact: Bool = false,
+        immediate: Bool = false,
         apply: @escaping @MainActor (LibraryRestPage) -> Void
     ) {
-        guard let old = current, old.isBarOnlyChange(to: new) else {
-            if let saved = remembered.first(where: { $0.isBarOnlyChange(to: new) }) {
+        latestRaw = new
+        guard !isSearching else { return }
+        let normalized = new.withoutSearchDrawer(searchDrawerHeight())
+
+        guard let old = current, old.isBarOnlyChange(to: normalized) else {
+            if let saved = remembered.first(where: { $0.isBarOnlyChange(to: normalized) }) {
+                recordCompactDrawerHeight(rest: saved, raw: new, compact: compact)
                 apply(saved)
                 markPulled()
                 return
             }
-            remember(new)
-            apply(new)
+            remember(normalized)
+            recordCompactDrawerHeight(rest: normalized, raw: new, compact: compact)
+            apply(normalized)
             pulled = false
             waiting?.cancel()
             return
         }
-        if new != old {
+        if normalized != old {
+            if immediate, !pulled {
+                waiting?.cancel()
+                remember(normalized)
+                recordCompactDrawerHeight(rest: normalized, raw: new, compact: compact)
+                apply(normalized)
+                return
+            }
             settle { [weak self] in
-                self?.remember(new)
-                apply(new)
+                guard let self else { return }
+                let raw = self.latestRaw ?? new
+                let settled = raw.withoutSearchDrawer(self.searchDrawerHeight())
+                guard old.isBarOnlyChange(to: settled) else { return }
+                self.remember(settled)
+                self.recordCompactDrawerHeight(rest: settled, raw: raw, compact: compact)
+                apply(settled)
             }
         } else {
             waiting?.cancel()
+            recordCompactDrawerHeight(rest: old, raw: new, compact: compact)
         }
     }
 
-    func phase(_ phase: ScrollPhase) {
-        if phase.isScrolling {
+    /// Recheck geometry captured during active search, before the navigation host attached,
+    /// or after an orientation transition finishes laying out the navigation bar.
+    func refresh(
+        current: LibraryRestPage?,
+        compact: Bool = false,
+        immediate: Bool = false,
+        apply: @escaping @MainActor (LibraryRestPage) -> Void
+    ) {
+        guard let raw = latestRaw else { return }
+        updatePage(current, to: raw, compact: compact, immediate: immediate, apply: apply)
+    }
+
+    func phase(_ phase: ScrollPhase, current: LibraryRestPage? = nil, compact: Bool = false) {
+        scrolling = phase.isScrolling
+        if scrolling {
             markPulled()
+        } else if phase == .idle, let current, let raw = latestRaw {
+            recordCompactDrawerHeight(rest: current, raw: raw, compact: compact)
         }
     }
 
@@ -585,8 +649,22 @@ final class LibraryRestPageHold {
 
     func reset() {
         pulled = false
+        scrolling = false
         waiting?.cancel()
         remembered.removeAll()
+        latestRaw = nil
+        compactDrawerHeight = 0
+    }
+
+    private func recordCompactDrawerHeight(
+        rest: LibraryRestPage,
+        raw: LibraryRestPage,
+        compact: Bool
+    ) {
+        guard compact, !scrolling, rest.isBarOnlyChange(to: raw) else { return }
+        let delta = rest.height - raw.height
+        guard delta > 1, searchDrawerHeight() > 1 else { return }
+        compactDrawerHeight = delta
     }
 
     private func remember(_ page: LibraryRestPage) {

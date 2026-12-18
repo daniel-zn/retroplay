@@ -178,12 +178,13 @@ final class LibrarySearchBarStateUITests: XCTestCase {
     /// Verifies the settled search bar is strictly either fully hidden (at rest or collapsed)
     /// or fully shown, never stuck partly revealed ("down just a bit").
     @MainActor
+    @discardableResult
     private func assertBinarySearchState(
         _ app: XCUIApplication,
         baseline: Baseline,
         context: String,
         expectHidden: Bool = false
-    ) {
+    ) -> Bool {
         let state = settledState(app)
         let barH = state.barFrame.height
         let fieldH = state.fieldFrame.height
@@ -208,6 +209,273 @@ final class LibrarySearchBarStateUITests: XCTestCase {
         } else if !(isHidden || isFullyShown) {
             attachScreen("search-half-open-\(context)")
             XCTFail("\(context): search bar stuck partly revealed! \(state.description) (restH=\(baseline.restBarHeight), revH=\(baseline.revealedBarHeight), fullFieldH=\(baseline.fullFieldHeight))")
+        }
+        return isFullyShown
+    }
+
+    /// Measures landscape rest (search hidden) and revealed baselines whether the screen arrived
+    /// with search hidden (cold launch) or revealed (portrait-to-landscape rotation).
+    @MainActor
+    private func measureLandscapeBaseline(_ app: XCUIApplication, _ context: String) -> Baseline? {
+        let initial = settledState(app)
+        print("[search-state] \(context) landscape-initial: \(initial.description)")
+        guard initial.barFrame.height > 30 else {
+            XCTFail("\(context): invalid initial landscape bar frame \(initial.description)")
+            return nil
+        }
+
+        let rest: BarState
+        let revealed: BarState
+        if initial.fieldExists && initial.fieldHittable && initial.fieldFrame.height >= 28 {
+            revealed = initial
+            // Gentle push up hides the 54pt drawer without scrolling far down into a tall grid.
+            dragY(app, from: 0.65, to: 0.45, speed: 400, holdAfter: 0.1)
+            let firstUp = settledState(app)
+            if firstUp.fieldHittable || firstUp.fieldFrame.height > 1.0 {
+                dragY(app, from: 0.72, to: 0.35, speed: 500, holdAfter: 0.1)
+                rest = settledState(app)
+            } else {
+                rest = firstUp
+            }
+            print("[search-state] \(context) landscape-rest-after-up: \(rest.description)")
+        } else {
+            rest = initial
+            drag(app,
+                 from: CGVector(dx: 0.5, dy: 0.35),
+                 to: CGVector(dx: 0.5, dy: 0.85),
+                 velocity: .slow,
+                 holdBefore: 0.05,
+                 holdAfter: 0.2)
+            revealed = settledState(app)
+            print("[search-state] \(context) landscape-revealed: \(revealed.description)")
+            dragY(app, from: 0.65, to: 0.45, speed: 400, holdAfter: 0.1)
+            _ = settledState(app)
+        }
+
+        guard !rest.fieldHittable, rest.fieldFrame.height <= 1.0,
+              revealed.fieldExists, revealed.fieldHittable, revealed.fieldFrame.height >= 28,
+              revealed.barFrame.height > rest.barFrame.height + 20 else {
+            attachScreen("search-baseline-fail-\(context)")
+            XCTFail("\(context): couldn't establish landscape baseline: rest=\(rest.description) revealed=\(revealed.description)")
+            return nil
+        }
+
+        return Baseline(
+            restBarHeight: rest.barFrame.height,
+            revealedBarHeight: revealed.barFrame.height,
+            fullFieldHeight: revealed.fieldFrame.height
+        )
+    }
+
+    /// Landscape Cover Flow and Grid never leave the search bar partly revealed after rotation, cold launch, partial slow pulls, pushes up, or cancelling active search across Dynamic Type sizes.
+    @MainActor
+    func testLandscapeCoverFlowSearchBarNeverSticksHalfOpen() {
+        // 1. Portrait -> landscape rotation on Cover Flow with the real test library (includes
+        //    PSP box art) across L, XXXL, and AXL Dynamic Type.
+        for (sizeTag, category) in [
+            ("L", "UICTContentSizeCategoryL"),
+            ("XXXL", "UICTContentSizeCategoryXXXL"),
+            ("AXL", "UICTContentSizeCategoryAccessibilityXL"),
+        ] {
+            XCUIDevice.shared.orientation = .portrait
+            let app = launch([
+                "-UIPreferredContentSizeCategoryName", category,
+                "-retroplay.libraryLayout", "coverFlow",
+            ])
+            let prefix = "cf-land-\(sizeTag)"
+            waitForLibrary(app, "\(prefix)-portrait")
+
+            XCUIDevice.shared.orientation = .landscapeLeft
+            waitForLibrary(app, "\(prefix)-rotated")
+            let afterRotate = settledState(app)
+
+            guard let baseline = measureLandscapeBaseline(app, prefix) else {
+                app.terminate()
+                continue
+            }
+
+            let drawerHeight = baseline.revealedBarHeight - baseline.restBarHeight
+            print("[search-state] \(prefix) drawerHeight=\(String(format: "%.1f", drawerHeight)) fieldFullH=\(String(format: "%.1f", baseline.fullFieldHeight))")
+            XCTAssertGreaterThanOrEqual(baseline.fullFieldHeight, 40, "\(prefix): full search field unexpectedly short: \(baseline.fullFieldHeight)")
+            XCTAssertGreaterThanOrEqual(drawerHeight, baseline.fullFieldHeight, "\(prefix): drawerHeight (\(drawerHeight)) < fieldFullH (\(baseline.fullFieldHeight))")
+
+            // State immediately after rotation must itself be strictly binary.
+            let rotHidden = afterRotate.barFrame.height <= baseline.restBarHeight + 3.0 && afterRotate.fieldFrame.height <= 1.0
+            let rotShown = abs(afterRotate.barFrame.height - baseline.revealedBarHeight) <= 4.0
+                && afterRotate.fieldExists && afterRotate.fieldHittable
+                && afterRotate.fieldFrame.height >= baseline.fullFieldHeight - 3.0
+            XCTAssertTrue(rotHidden || rotShown, "\(prefix)-after-rotate: search bar stuck partly revealed! \(afterRotate.description)")
+
+            // Swipes up from rest stay hidden.
+            dragY(app, from: 0.78, to: 0.20, speed: 600, holdAfter: 0.05)
+            assertBinarySearchState(app, baseline: baseline, context: "\(prefix)-up-slow", expectHidden: true)
+            dragY(app, from: 0.78, to: 0.15, speed: 3000, holdAfter: 0.0)
+            assertBinarySearchState(app, baseline: baseline, context: "\(prefix)-up-fast", expectHidden: true)
+
+            // Partial pulls down in landscape must settle strictly binary.
+            let partialPulls: [(String, CGFloat, CGFloat, CGFloat)] = [
+                ("pull-nano-slow", 0.35, 0.40, 250),
+                ("pull-micro-slow", 0.35, 0.43, 300),
+                ("pull-tiny-slow", 0.35, 0.48, 300),
+                ("pull-small-slow", 0.35, 0.56, 350),
+                ("pull-mid-slow", 0.35, 0.66, 400),
+                ("pull-mid-fast", 0.35, 0.66, 1800),
+            ]
+            var sawPartialSnapOpen = false
+            for (name, y0, y1, speed) in partialPulls {
+                dragY(app, from: 0.78, to: 0.20, speed: 900, holdAfter: 0.05)
+                dragY(app, from: y0, to: y1, speed: speed, holdAfter: 0.12)
+                if assertBinarySearchState(app, baseline: baseline, context: "\(prefix)-\(name)") {
+                    sawPartialSnapOpen = true
+                }
+            }
+            XCTAssertTrue(sawPartialSnapOpen, "\(prefix): partial pulls never snapped fully open (fieldFullH=\(baseline.fullFieldHeight), drawerH=\(drawerHeight))")
+
+            // Reveal fully, then push up at several speeds and distances.
+            let dismissPushes: [(String, CGFloat, CGFloat, CGFloat, Bool)] = [
+                ("reveal-up-short-slow", 0.76, 0.56, 350, false),
+                ("reveal-up-med-slow", 0.78, 0.38, 450, false),
+                ("reveal-up-full-fast", 0.80, 0.18, 3000, true),
+                ("reveal-up-full-vfast", 0.82, 0.12, 5000, true),
+            ]
+            var sawShortDismissSnapHidden = false
+            for (name, y0, y1, speed, expectHidden) in dismissPushes {
+                drag(app,
+                     from: CGVector(dx: 0.5, dy: 0.35),
+                     to: CGVector(dx: 0.5, dy: 0.85),
+                     velocity: .slow,
+                     holdBefore: 0.04,
+                     holdAfter: 0.15)
+                let revealed = assertBinarySearchState(app, baseline: baseline, context: "\(prefix)-\(name)-revealed")
+                XCTAssertTrue(revealed, "\(prefix)-\(name): full pull didn't reveal search before dismiss push")
+                dragY(app, from: y0, to: y1, speed: speed, holdAfter: speed < 600 ? 0.12 : 0.0)
+                let stillShown = assertBinarySearchState(app, baseline: baseline, context: "\(prefix)-\(name)", expectHidden: expectHidden)
+                if !expectHidden && !stillShown {
+                    sawShortDismissSnapHidden = true
+                }
+            }
+            XCTAssertTrue(sawShortDismissSnapHidden, "\(prefix): short dismiss pushes never snapped fully hidden")
+
+            // Rapid interrupted flick down then immediately up.
+            dragY(app, from: 0.35, to: 0.72, speed: 2200, holdAfter: 0.0)
+            dragY(app, from: 0.78, to: 0.18, speed: 2400, holdAfter: 0.0)
+            assertBinarySearchState(app, baseline: baseline, context: "\(prefix)-rapid-down-up")
+
+            // At AXL, also verify entering and cancelling active search in landscape.
+            if sizeTag == "AXL" {
+                drag(app,
+                     from: CGVector(dx: 0.5, dy: 0.35),
+                     to: CGVector(dx: 0.5, dy: 0.85),
+                     velocity: .slow,
+                     holdBefore: 0.04,
+                     holdAfter: 0.15)
+                let field = app.searchFields.firstMatch
+                if field.waitForExistence(timeout: 3) && field.isHittable {
+                    field.tap()
+                    let cancel = app.buttons.matching(NSPredicate(format: "label ==[c] %@ OR label ==[c] %@", "Cancel", "Close")).firstMatch
+                    if cancel.waitForExistence(timeout: 5) {
+                        cancel.tap()
+                        waitForLibrary(app, "\(prefix)-after-cancel")
+                        assertBinarySearchState(app, baseline: baseline, context: "\(prefix)-after-cancel")
+                        dragY(app, from: 0.78, to: 0.20, speed: 900, holdAfter: 0.05)
+                        assertBinarySearchState(app, baseline: baseline, context: "\(prefix)-after-cancel-up", expectHidden: true)
+                    }
+                }
+            }
+
+            // Round-trip portrait -> landscape must still hide cleanly on push up.
+            XCUIDevice.shared.orientation = .portrait
+            waitForLibrary(app, "\(prefix)-back-portrait")
+            XCUIDevice.shared.orientation = .landscapeLeft
+            waitForLibrary(app, "\(prefix)-second-landscape")
+            assertBinarySearchState(app, baseline: baseline, context: "\(prefix)-second-landscape")
+            dragY(app, from: 0.78, to: 0.20, speed: 900, holdAfter: 0.05)
+            assertBinarySearchState(app, baseline: baseline, context: "\(prefix)-second-landscape-up", expectHidden: true)
+
+            app.terminate()
+        }
+
+        // 2. Cold launch directly in landscape Cover Flow at AXL: starts hidden, pull reveals,
+        //    partial slow pull snaps binary once drawer height is observed, and push hides.
+        XCUIDevice.shared.orientation = .landscapeLeft
+        let cold = launch([
+            "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXL",
+            "-retroplay.libraryLayout", "coverFlow",
+        ])
+        waitForLibrary(cold, "cf-land-cold-AXL")
+        if let baseline = measureLandscapeBaseline(cold, "cf-land-cold-AXL") {
+            assertBinarySearchState(cold, baseline: baseline, context: "cf-land-cold-AXL-rest", expectHidden: true)
+            dragY(cold, from: 0.35, to: 0.48, speed: 300, holdAfter: 0.12)
+            assertBinarySearchState(cold, baseline: baseline, context: "cf-land-cold-AXL-pull-tiny-slow")
+            dragY(cold, from: 0.78, to: 0.18, speed: 1200, holdAfter: 0.05)
+            assertBinarySearchState(cold, baseline: baseline, context: "cf-land-cold-AXL-after-tiny-up", expectHidden: true)
+            drag(cold,
+                 from: CGVector(dx: 0.5, dy: 0.35),
+                 to: CGVector(dx: 0.5, dy: 0.85),
+                 velocity: .slow,
+                 holdBefore: 0.04,
+                 holdAfter: 0.15)
+            assertBinarySearchState(cold, baseline: baseline, context: "cf-land-cold-AXL-revealed")
+            dragY(cold, from: 0.78, to: 0.18, speed: 1200, holdAfter: 0.05)
+            assertBinarySearchState(cold, baseline: baseline, context: "cf-land-cold-AXL-hidden", expectHidden: true)
+        }
+        cold.terminate()
+
+        // 3. Short (2-game) Grid at L rotated portrait -> landscape: LibraryRestPage normalization
+        //    keeps enough scrollable height so push up hides search completely.
+        do {
+            let tag = "grid-short-land-L"
+            XCUIDevice.shared.orientation = .portrait
+            let grid = launch([
+                "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL",
+                "-retroplay.libraryLayout", "grid",
+                "-RetroPlayTestRoot", "land-grid-2",
+                "-RetroPlayTestRootReset", "YES",
+                "-RetroPlayTestLibrarySize", "2",
+            ])
+            waitForLibrary(grid, "\(tag)-portrait")
+            XCUIDevice.shared.orientation = .landscapeLeft
+            waitForLibrary(grid, "\(tag)-rotated")
+            if let baseline = measureLandscapeBaseline(grid, tag) {
+                assertBinarySearchState(grid, baseline: baseline, context: "\(tag)-hidden", expectHidden: true)
+                drag(grid,
+                     from: CGVector(dx: 0.5, dy: 0.35),
+                     to: CGVector(dx: 0.5, dy: 0.85),
+                     velocity: .slow,
+                     holdBefore: 0.04,
+                     holdAfter: 0.15)
+                assertBinarySearchState(grid, baseline: baseline, context: "\(tag)-revealed")
+                dragY(grid, from: 0.65, to: 0.45, speed: 400, holdAfter: 0.1)
+                assertBinarySearchState(grid, baseline: baseline, context: "\(tag)-up", expectHidden: true)
+            }
+            grid.terminate()
+        }
+
+        // 4. Tall (24-game) scrollable Grid at L in landscape: reveal/hide from cold launch and
+        //    portrait -> landscape rotation both hide cleanly.
+        do {
+            let tag = "grid-tall-land-L"
+            XCUIDevice.shared.orientation = .landscapeLeft
+            let grid = launch([
+                "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL",
+                "-retroplay.libraryLayout", "grid",
+                "-RetroPlayTestRoot", "land-grid-24",
+                "-RetroPlayTestRootReset", "YES",
+                "-RetroPlayTestLibrarySize", "24",
+            ])
+            waitForLibrary(grid, "\(tag)-cold")
+            if let baseline = measureLandscapeBaseline(grid, tag) {
+                assertBinarySearchState(grid, baseline: baseline, context: "\(tag)-rest", expectHidden: true)
+
+                XCUIDevice.shared.orientation = .portrait
+                waitForLibrary(grid, "\(tag)-portrait")
+                XCUIDevice.shared.orientation = .landscapeLeft
+                waitForLibrary(grid, "\(tag)-rotated")
+                assertBinarySearchState(grid, baseline: baseline, context: "\(tag)-rotated")
+                dragY(grid, from: 0.78, to: 0.20, speed: 900, holdAfter: 0.05)
+                assertBinarySearchState(grid, baseline: baseline, context: "\(tag)-rotated-up", expectHidden: true)
+            }
+            grid.terminate()
         }
     }
 

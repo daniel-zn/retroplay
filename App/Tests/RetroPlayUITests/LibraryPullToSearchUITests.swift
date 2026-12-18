@@ -54,7 +54,7 @@ final class LibraryPullToSearchUITests: XCTestCase {
     @MainActor
     private func expectSearchWorks(_ app: XCUIApplication, _ context: String, query: String) {
         let field = app.searchFields.firstMatch
-        XCTAssertTrue(field.waitForExistence(timeout: 5) && waitFor("isHittable == true", field, timeout: 5),
+        XCTAssertTrue(waitFor("isHittable == true", field, timeout: 10),
                       "\(context): pulling down didn't show the search field")
         let window = app.windows.firstMatch.frame
         XCTAssertLessThan(field.frame.maxY, window.height * 0.4, "\(context): the search field isn't at the top: \(field.frame)")

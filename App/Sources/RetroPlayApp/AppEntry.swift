@@ -53,6 +53,7 @@ public struct RetroPlayRootView: View {
     @State private var importAfterSettingsDismiss = false
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
     @StateObject private var coverCache = CoverArtImageCache()
     @State private var boxArt = BoxArtUpdater()
     @AppStorage(BoxArtUpdater.enabledKey) private var downloadBoxArt = true
@@ -65,6 +66,8 @@ public struct RetroPlayRootView: View {
     /// Safe-area size with the navigation bar at rest, held across search and short filters.
     @State private var libraryRestPage: LibraryRestPage?
     @State private var libraryPageHold = LibraryRestPageHold()
+    /// Observed compact-height search drawer height, mirrored into state when it changes.
+    @State private var compactSearchDrawerHeight: CGFloat = 0
 
     public init() {
         #if DEBUG
@@ -263,6 +266,7 @@ public struct RetroPlayRootView: View {
             RetroPlayFont.applyUIKitAppearance()
             RetroPlayNavigationBarChrome.apply(colorScheme: colorScheme, force: true)
             libraryPageHold.reset()
+            syncCompactDrawerHeight()
         }
         // Back from a game (it auto-saved) or the library changed: refresh "last played".
         .onChange(of: playGame) { _, game in
@@ -272,7 +276,10 @@ public struct RetroPlayRootView: View {
             }
         }
         .onChange(of: store.games) { old, new in
-            if old.isEmpty != new.isEmpty { libraryPageHold.reset() }
+            if old.isEmpty != new.isEmpty {
+                libraryPageHold.reset()
+                syncCompactDrawerHeight()
+            }
             refreshActivity()
             coverCache.forgetMissing()
             updateBoxArt()
@@ -400,7 +407,11 @@ public struct RetroPlayRootView: View {
                             gameIndexByID: gameIndexByID,
                             prefetchCovers: { coverCache.prefetch(around: $0, in: games, reach: $1) },
                             restPage: libraryRestPage,
-                            onScrollPhase: { libraryPageHold.phase($0) }
+                            compactSearchDrawerHeight: compactSearchDrawerHeight,
+                            onScrollPhase: { phase in
+                                libraryPageHold.phase(phase, current: libraryRestPage, compact: verticalSizeClass == .compact)
+                                syncCompactDrawerHeight()
+                            }
                         ) {
                             if games.isEmpty {
                                 EmptyFilterView(
@@ -456,7 +467,12 @@ public struct RetroPlayRootView: View {
                             bottom: proxy.safeAreaInsets.bottom
                         )
                     } action: { new in
-                        libraryPageHold.updatePage(libraryRestPage, to: new) { libraryRestPage = $0 }
+                        let compact = verticalSizeClass == .compact
+                        libraryPageHold.updatePage(libraryRestPage, to: new, isSearching: isSearching, compact: compact) {
+                            libraryRestPage = $0
+                            syncCompactDrawerHeight()
+                        }
+                        syncCompactDrawerHeight()
                     }
             }
             .background(RetroPlayTheme.canvas(for: colorScheme))
@@ -464,7 +480,17 @@ public struct RetroPlayRootView: View {
             // landscape), with the game count under it.
             .retroPlayLargeTitle("RetroPlay", subtitle: librarySubtitle)
             .toolbarColorScheme(colorScheme, for: .navigationBar)
-            .retroPlayNavigationTitleChrome(for: colorScheme, content: [librarySubtitle, "\(showsImports)"])
+            .retroPlayNavigationTitleChrome(
+                for: colorScheme,
+                content: [librarySubtitle, "\(showsImports)"],
+                onNavigationHost: { nav, vc in
+                    libraryPageHold.attachNavigationHost(nav, viewController: vc)
+                    refreshLibraryPage()
+                },
+                onTransitionEnd: {
+                    refreshLibraryPage(immediate: true)
+                }
+            )
             // The search field sits hidden under the title until the library is pulled down
             // (Cover Flow's covers sit in a page that pulls down the same way).
             .searchable(
@@ -474,8 +500,15 @@ public struct RetroPlayRootView: View {
                 prompt: "Games"
             )
             .searchFocused($searchFocused)
+            .onChange(of: verticalSizeClass) { _, _ in
+                refreshLibraryPage()
+            }
             .onChange(of: isSearching) { _, searching in
-                if searching { libraryPageHold.markPulled() }
+                if searching {
+                    libraryPageHold.markPulled()
+                } else {
+                    refreshLibraryPage()
+                }
             }
             .onSubmit(of: .search) { recordSearch() }
             .toolbar {
@@ -527,6 +560,25 @@ public struct RetroPlayRootView: View {
         #if DEBUG
         .libraryWorkProbe()
         #endif
+    }
+
+    private func refreshLibraryPage(immediate: Bool = false) {
+        libraryPageHold.refresh(
+            current: libraryRestPage,
+            compact: verticalSizeClass == .compact,
+            immediate: immediate
+        ) {
+            libraryRestPage = $0
+            syncCompactDrawerHeight()
+        }
+        syncCompactDrawerHeight()
+    }
+
+    private func syncCompactDrawerHeight() {
+        let updated = libraryPageHold.compactDrawerHeight
+        if compactSearchDrawerHeight != updated {
+            compactSearchDrawerHeight = updated
+        }
     }
 
     /// Command-F: the search field up (pulled into view if it was hidden) with the cursor in it.

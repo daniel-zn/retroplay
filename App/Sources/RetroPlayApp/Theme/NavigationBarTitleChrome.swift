@@ -91,6 +91,34 @@ enum RetroPlayNavigationBarChrome {
         patch(\.compactScrollEdgeAppearance, fallback: bar.compactScrollEdgeAppearance)
     }
 
+    /// Height (in points) that the search drawer currently adds below the navigation bar's title
+    /// row, or `0` when the search field is hidden or search is actively presented.
+    static func revealedSearchDrawerHeight(
+        in navigationController: UINavigationController,
+        item: UINavigationItem
+    ) -> CGFloat {
+        guard let searchController = item.searchController, !searchController.isActive else { return 0 }
+        let bar = navigationController.navigationBar
+        let searchBar = searchController.searchBar
+        let field = searchBar.searchTextField
+        guard let window = bar.window, field.window === window else { return 0 }
+        var rect = field.bounds
+        var view: UIView = field
+        while view !== window {
+            if view.isHidden || view.alpha <= 0.01 { return 0 }
+            guard let parent = view.superview else { return 0 }
+            rect = view.convert(rect, to: parent)
+            if parent.clipsToBounds { rect = rect.intersection(parent.bounds) }
+            if rect.isNull || rect.height <= 0.5 { return 0 }
+            view = parent
+        }
+        rect = window.convert(rect, to: bar).intersection(bar.bounds)
+        guard !rect.isNull, rect.height > 0.5,
+              rect.minY >= searchBar.bounds.height * 0.5 else { return 0 }
+        let reveal = bar.bounds.maxY - rect.minY
+        return reveal > 1 ? reveal : 0
+    }
+
     private static func applyRecursively(in root: UIView, apply: (UINavigationBar) -> Void) {
         if let bar = root as? UINavigationBar { apply(bar) }
         for sub in root.subviews { applyRecursively(in: sub, apply: apply) }
@@ -101,11 +129,17 @@ struct NavigationBarTitleChrome: UIViewControllerRepresentable {
     let colorScheme: ColorScheme
     /// What the bar shows that SwiftUI rebuilds the item's appearance for (subtitle, items).
     let content: AnyHashable?
+    /// Called once the hosting `UINavigationController` and screen controller are resolved.
+    var onNavigationHost: (@MainActor (UINavigationController, UIViewController) -> Void)? = nil
+    /// Called once a size / orientation transition finishes so geometry can re-measure after layout.
+    var onTransitionEnd: (@MainActor () -> Void)? = nil
 
     func makeCoordinator() -> Coordinator { Coordinator() }
     func makeUIViewController(context: Context) -> TitleFontController { TitleFontController() }
 
     func updateUIViewController(_ uiViewController: TitleFontController, context: Context) {
+        uiViewController.onNavigationHost = onNavigationHost
+        uiViewController.onTransitionEnd = onTransitionEnd
         uiViewController.applyTitleFonts()
         DispatchQueue.main.async { uiViewController.applyTitleFonts() }
         guard context.coordinator.lastColorScheme != colorScheme else { return }
@@ -115,6 +149,10 @@ struct NavigationBarTitleChrome: UIViewControllerRepresentable {
 
     /// SwiftUI gives each screen its own `navigationItem` appearance, which wins over the bar's.
     final class TitleFontController: UIViewController {
+        var onNavigationHost: (@MainActor (UINavigationController, UIViewController) -> Void)?
+        var onTransitionEnd: (@MainActor () -> Void)?
+        private weak var lastReportedHost: UIViewController?
+
         override func viewDidLoad() {
             super.viewDidLoad()
             registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: Self, _) in
@@ -132,10 +170,24 @@ struct NavigationBarTitleChrome: UIViewControllerRepresentable {
             applyTitleFonts()
         }
 
+        override func viewWillTransition(
+            to size: CGSize,
+            with coordinator: any UIViewControllerTransitionCoordinator
+        ) {
+            super.viewWillTransition(to: size, with: coordinator)
+            coordinator.animate(alongsideTransition: nil) { [weak self] _ in
+                self?.onTransitionEnd?()
+            }
+        }
+
         func applyTitleFonts() {
             var current: UIViewController? = self
             while let vc = current {
                 if let nav = vc.navigationController, nav.viewControllers.contains(vc) {
+                    if let onNavigationHost, lastReportedHost !== vc {
+                        lastReportedHost = vc
+                        onNavigationHost(nav, vc)
+                    }
                     RetroPlayNavigationBarChrome.applyTitleFonts(to: vc.navigationItem, bar: nav.navigationBar)
                     return
                 }
@@ -150,8 +202,18 @@ struct NavigationBarTitleChrome: UIViewControllerRepresentable {
 }
 
 extension View {
-    func retroPlayNavigationTitleChrome(for colorScheme: ColorScheme, content: AnyHashable? = nil) -> some View {
-        background(NavigationBarTitleChrome(colorScheme: colorScheme, content: content))
+    func retroPlayNavigationTitleChrome(
+        for colorScheme: ColorScheme,
+        content: AnyHashable? = nil,
+        onNavigationHost: (@MainActor (UINavigationController, UIViewController) -> Void)? = nil,
+        onTransitionEnd: (@MainActor () -> Void)? = nil
+    ) -> some View {
+        background(NavigationBarTitleChrome(
+            colorScheme: colorScheme,
+            content: content,
+            onNavigationHost: onNavigationHost,
+            onTransitionEnd: onTransitionEnd
+        ))
             .onAppear { RetroPlayNavigationBarChrome.apply(colorScheme: colorScheme) }
             .onChange(of: colorScheme) { _, scheme in RetroPlayNavigationBarChrome.apply(colorScheme: scheme) }
     }

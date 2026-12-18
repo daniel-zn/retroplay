@@ -24,8 +24,7 @@ final class PauseMenuAccessibilityUITests: XCTestCase {
                                "-retroplay.touchWithController", "YES"]
         app.launchRetroPlay()
         let probe = app.descendants(matching: .any)["a11y.probe"].firstMatch
-        let ready = NSPredicate(format: "label BEGINSWITH[c] %@", "PROBE|")
-        guard XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: ready, object: probe)], timeout: 60) == .completed else {
+        guard waitFor("label BEGINSWITH[c] 'PROBE|'", probe, timeout: 60) else {
             XCTFail("\(name): the accessibility probe didn't report")
             return nil
         }

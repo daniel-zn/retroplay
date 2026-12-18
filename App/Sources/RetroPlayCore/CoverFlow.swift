@@ -271,6 +271,24 @@ public enum CoverFlow {
             guard let rest = pushRest, container < rest - 0.5 else { return nil }
             return rest - container
         }
+
+        /// In compact height (landscape iPhone, where there is no collapsible large title), UIKit
+        /// can leave a partially pulled search drawer half open on release. Snap any target whose
+        /// resulting drawer reveal would land strictly between hidden and `drawerHeight` to either
+        /// fully hidden (`reveal`) or fully shown (`-(drawerHeight - reveal)`).
+        public static func compactSearchTarget(
+            proposed: Double,
+            visibleHeight: Double,
+            containerHeight: Double,
+            drawerHeight: Double
+        ) -> Double {
+            guard drawerHeight > 2, visibleHeight > 0, containerHeight > 0 else { return proposed }
+            let reveal = visibleHeight - containerHeight
+            guard reveal >= -1, reveal <= drawerHeight + 4 else { return proposed }
+            let finalReveal = reveal - proposed
+            guard finalReveal > 1, finalReveal < drawerHeight - 1 else { return proposed }
+            return finalReveal < drawerHeight * 0.5 ? reveal : -(drawerHeight - reveal)
+        }
     }
 
     /// Below this (points per second) a released swipe just settles on the nearest cover: a

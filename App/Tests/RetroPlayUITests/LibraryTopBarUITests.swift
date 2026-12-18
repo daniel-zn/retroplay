@@ -21,11 +21,8 @@ final class LibraryTopBarUITests: XCTestCase {
         for (id, button) in zip(ids, buttons) {
             XCTAssertTrue(button.waitForExistence(timeout: 30), "\(context): no \(id) in the navigation bar")
         }
-        let settled = buttons.map {
-            XCTNSPredicateExpectation(predicate: NSPredicate(format: "isHittable == true"), object: $0)
-        }
-        // One look at all three took 9 s on a busy Mac: room for several.
-        XCTAssertEqual(XCTWaiter().wait(for: settled, timeout: 30), .completed, "\(context): buttons not hittable")
+        XCTAssertTrue(waitUntil(timeout: 30) { buttons.allSatisfy(\.isHittable) },
+                      "\(context): buttons not hittable")
         // Exactly these: no Search button beside them.
         XCTAssertFalse(app.navigationBars.buttons["library.search"].exists, "\(context): the bar still has a Search button")
         return buttons
