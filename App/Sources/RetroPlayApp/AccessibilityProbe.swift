@@ -60,7 +60,9 @@ struct AccessibilityProbeOverlay: View {
                 for _ in 0..<120 {
                     try? await Task.sleep(for: .seconds(1))
                     labels = AccessibilityProbe.reachableLabels()
-                    if labels.contains(where: { menu ? $0.hasPrefix("Resume") : $0 == "Pause menu" }) { break }
+                    // Exact "Resume" (not hasPrefix) so the "Resumed from quick save" toast
+                    // on launch doesn't trigger the probe before the pause menu opens.
+                    if labels.contains(where: { menu ? $0 == "Resume" : $0 == "Pause menu" }) { break }
                 }
                 // Read again once it has settled (the menu or the controls still coming in).
                 try? await Task.sleep(for: .seconds(1))
