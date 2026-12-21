@@ -60,6 +60,7 @@ public struct PlayView: View {
     @State private var sawFirstFrame = false
     @State private var slowStartHint = false
     @State private var showSaveImporter = false
+    @State private var confirmRestart = false
     @ObservedObject private var casting = CastingCoordinator.shared
     public init(game: LibraryGame, romURL: URL, libraryGames: [LibraryGame] = []) {
         self.game = game
@@ -271,6 +272,9 @@ public struct PlayView: View {
             case .background: session.scenePhaseChanged(.background)
             @unknown default: break
             }
+        }
+        .onChange(of: session.menuOpen) { _, open in
+            if !open { confirmRestart = false }
         }
         // Controller navigation pauses while a file picker or alert sits above the menu.
         .onChange(of: menuAcceptsControllerInput, initial: true) { _, accepts in
@@ -767,7 +771,7 @@ public struct PlayView: View {
     // MARK: - Menu
 
     private var menuAcceptsControllerInput: Bool {
-        session.menuOpen && !showSaveImporter
+        session.menuOpen && !showSaveImporter && !confirmRestart
             && session.pendingImport == nil
             && session.saveImportMessage == nil
             && session.alertMessage == nil
@@ -795,6 +799,7 @@ public struct PlayView: View {
                 touchWithController: $touchWithController,
                 landscapeFill: $landscapeFill,
                 pspResolution: system == .psp ? $pspResolution : nil,
+                confirmRestart: $confirmRestart,
                 onResume: { session.setMenuOpen(false) },
                 onSave: { Task { await session.quickSave() } },
                 onLoadCommand: { session.submitLoadCommand($0) },
@@ -824,6 +829,9 @@ public struct PlayView: View {
         }
         controllers.onMenuKey = { [navigator] key, pressed in
             navigator.handleKey(key, pressed: pressed)
+        }
+        controllers.onKeyboardReset = { [navigator] in
+            navigator.clearHeldKeys()
         }
         controllers.start()
     }

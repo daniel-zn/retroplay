@@ -81,6 +81,9 @@ final class ControllerNavigator {
                 MainActor.assumeIsolated { self?.refreshConnection() }
             })
         }
+        observers.append(center.addObserver(forName: .GCKeyboardDidDisconnect, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.clearHeldKeys() }
+        })
         refreshConnection()
     }
 
@@ -112,7 +115,8 @@ final class ControllerNavigator {
         timer = nil
     }
 
-    private func clearHeldKeys() {
+    /// Drops any held keyboard navigation state (for example on keyboard disconnect or input stop).
+    func clearHeldKeys() {
         heldKeys = []
         heldKeyDirections = []
         heldKeyDirection = nil

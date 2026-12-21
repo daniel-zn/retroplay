@@ -25,6 +25,9 @@ struct PlayMenuView: View {
     @Binding var landscapeFill: Bool
     /// PSP only: internal resolution (`PSPRenderResolution` raw value).
     var pspResolution: Binding<Int>? = nil
+    /// Owned by `PlayView` so the Reset confirmation alert pauses controller/keyboard menu input
+    /// through the same `menuAcceptsControllerInput` gate as other modal sheets and alerts.
+    @Binding var confirmRestart: Bool
 
     let onResume: () -> Void
     let onSave: () -> Void
@@ -33,7 +36,6 @@ struct PlayMenuView: View {
     let onImportSave: () -> Void
     let onQuit: () -> Void
 
-    @State private var confirmRestart = false
     @State private var showSaves = false
     @State private var showOptions = false
     /// The menu's content height, so the scroll view is no taller than what it holds.
@@ -143,7 +145,7 @@ struct PlayMenuView: View {
             }
         }
         .onChange(of: navigator.event) { _, event in
-            guard let event, event.context == .pauseMenu, !confirmRestart else { return }
+            guard let event, event.context == .pauseMenu else { return }
             handle(event.command)
         }
         .alert("Reset Game?", isPresented: $confirmRestart) {

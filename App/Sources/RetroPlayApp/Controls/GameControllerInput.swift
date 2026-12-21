@@ -22,6 +22,9 @@ final class GameControllerInput {
     /// pause menu is active. Returning `true` on key-down consumes the press so it doesn't also
     /// enter the in-game keyboard state.
     @ObservationIgnored var onMenuKey: ((GCKeyCode, Bool) -> Bool)?
+    /// Fired when keyboard state is cleared (disconnect, rebind, or `stop()`) so the menu
+    /// navigator drops any held-key repeat state whose key-up event will never arrive.
+    @ObservationIgnored var onKeyboardReset: (() -> Void)?
 
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
     @ObservationIgnored private var gamepadState = PhysicalPadState.neutral
@@ -66,6 +69,7 @@ final class GameControllerInput {
         keyboardRight = []
         gamepadState = .neutral
         keyboardState = .neutral
+        onKeyboardReset?()
         publish()
     }
 
@@ -138,6 +142,7 @@ final class GameControllerInput {
         keyboardRoleKeys = []
         keyboardRight = []
         keyboardState = .neutral
+        onKeyboardReset?()
         guard let keyboard = GCKeyboard.coalesced, let input = keyboard.keyboardInput else {
             publish()
             return

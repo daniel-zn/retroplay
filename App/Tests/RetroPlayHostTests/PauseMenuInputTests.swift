@@ -137,4 +137,48 @@ final class PauseMenuInputTests: XCTestCase {
         controllers.handleKey(.returnOrEnter, pressed: true)
         XCTAssertEqual(input.state.buttons, RetroPadInput.start.rawValue)
     }
+
+    /// Disconnecting a keyboard or stopping `GameControllerInput` while a menu key is held
+    /// drops held-key state so arrows stop repeating and confirm presses are not swallowed.
+    func testKeyboardDisconnectAndStopClearHeldMenuKeys() {
+        let navigator = ControllerNavigator()
+        let controllers = GameControllerInput()
+        controllers.onMenuKey = { key, pressed in
+            navigator.handleKey(key, pressed: pressed, now: 200)
+        }
+        controllers.onKeyboardReset = {
+            navigator.clearHeldKeys()
+        }
+
+        navigator.playing = true
+        navigator.pauseMenuOpen = true
+
+        // 1. GameControllerInput.stop() notifies ControllerNavigator to clear held arrow & confirm.
+        controllers.handleKey(.downArrow, pressed: true)
+        controllers.handleKey(.returnOrEnter, pressed: true)
+        let afterPressID = navigator.event?.id ?? 0
+        controllers.stop()
+
+        navigator.poll(now: 201.0)
+        XCTAssertEqual(navigator.event?.id ?? 0, afterPressID, "stop() must stop held arrow repeat")
+        controllers.handleKey(.returnOrEnter, pressed: true)
+        XCTAssertEqual(navigator.event?.id ?? 0, afterPressID + 1, "stop() must clear held confirm so next press fires")
+        XCTAssertEqual(navigator.event?.command, .confirm)
+        controllers.handleKey(.returnOrEnter, pressed: false)
+
+        // 2. GCKeyboardDidDisconnect clears ControllerNavigator held keys even without stop().
+        navigator.start()
+        controllers.handleKey(.downArrow, pressed: true)
+        controllers.handleKey(.returnOrEnter, pressed: true)
+        let beforeDisconnectID = navigator.event?.id ?? 0
+
+        NotificationCenter.default.post(name: .GCKeyboardDidDisconnect, object: nil)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+
+        navigator.poll(now: 202.0)
+        XCTAssertEqual(navigator.event?.id ?? 0, beforeDisconnectID, "GCKeyboardDidDisconnect must stop held arrow repeat")
+        controllers.handleKey(.returnOrEnter, pressed: true)
+        XCTAssertEqual(navigator.event?.id ?? 0, beforeDisconnectID + 1, "GCKeyboardDidDisconnect must clear held confirm")
+        XCTAssertEqual(navigator.event?.command, .confirm)
+    }
 }
