@@ -163,9 +163,17 @@ final class ControllerNavigator {
 extension View {
     /// The controller cursor: a ring around the focused control.
     func controllerFocusRing(_ focused: Bool, cornerRadius: CGFloat = 14) -> some View {
+        controllerFocusRing(
+            focused,
+            in: RoundedRectangle(cornerRadius: cornerRadius + 4, style: .continuous)
+        )
+    }
+
+    /// The controller cursor in a shape matching the focused control (for example `Capsule()` or `Circle()`).
+    func controllerFocusRing<S: InsettableShape>(_ focused: Bool, in shape: S) -> some View {
         overlay {
             if focused {
-                RoundedRectangle(cornerRadius: cornerRadius + 4, style: .continuous)
+                shape
                     .strokeBorder(RetroPlayTheme.accent, lineWidth: 3)
                     .padding(-5)
                     .allowsHitTesting(false)

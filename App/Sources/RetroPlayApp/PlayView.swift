@@ -29,6 +29,7 @@ public struct PlayView: View {
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @AppStorage(PlaySettingsKey.sound) private var soundOn = true
     @AppStorage(PlaySettingsKey.respectSilentSwitch) private var respectSilentSwitch = false
@@ -261,8 +262,11 @@ public struct PlayView: View {
         }
         // The session pauses and resumes the game; the menu's own input gate lives here.
         .onChange(of: session.menuOpen) { _, open in
-            navigator.pauseMenuOpen = open
             input.applyPhysical(menuGate.setMenuOpen(open))
+        }
+        // Controller navigation pauses while a file picker or alert sits above the menu.
+        .onChange(of: menuAcceptsControllerInput, initial: true) { _, accepts in
+            navigator.pauseMenuOpen = accepts
         }
         // The toast shows for a moment and is read out.
         .task(id: session.toast?.id) {
@@ -275,7 +279,7 @@ public struct PlayView: View {
         .task(id: session.core.map { ObjectIdentifier($0) }) { await watchFirstFrame() }
         .onChange(of: soundOn) { _, _ in session.applyAudioSettings() }
         .onChange(of: respectSilentSwitch) { _, _ in session.applyAudioSettings() }
-        .animation(.easeOut(duration: 0.2), value: session.menuOpen)
+        .animation(reduceMotion ? .easeOut(duration: 0.15) : .spring(duration: 0.26, bounce: 0.12), value: session.menuOpen)
         .animation(.easeOut(duration: 0.2), value: session.toast)
     }
 
@@ -754,11 +758,20 @@ public struct PlayView: View {
 
     // MARK: - Menu
 
+    private var menuAcceptsControllerInput: Bool {
+        session.menuOpen && !showSaveImporter
+            && session.pendingImport == nil
+            && session.saveImportMessage == nil
+            && session.alertMessage == nil
+    }
+
     private var menuOverlay: some View {
         ZStack {
             Color.black.opacity(0.35)
                 .ignoresSafeArea()
+                .accessibilityHidden(true)
                 .onTapGesture { if !session.leaving { session.setMenuOpen(false) } }
+                .transition(.opacity)
             PlayMenuView(
                 title: game.displayName,
                 systemName: system.displayName,
@@ -767,6 +780,7 @@ public struct PlayView: View {
                 inGameSaveDate: session.inGameSaveDate,
                 busy: session.busy || session.leaving || session.importingSave,
                 leaving: session.leaving,
+                acceptsExternalInput: menuAcceptsControllerInput,
                 hasController: controllers.hasController,
                 controllerName: controllers.controllerName,
                 haptics: $haptics,
@@ -780,10 +794,15 @@ public struct PlayView: View {
                 onImportSave: { if !session.importingSave { showSaveImporter = true } },
                 onQuit: { if !session.importingSave { Task { await session.leave(autoSave: true) } } }
             )
-            .padding(20)
+            .padding(.horizontal, 20)
+            .padding(.vertical, isLandscape ? 10 : 20)
+            .transition(reduceMotion ? .opacity : .scale(scale: 0.94).combined(with: .opacity))
         }
         .accessibilityAddTraits(.isModal)
-        .transition(.opacity)
+        .accessibilityAction(.escape) {
+            if !session.leaving { session.setMenuOpen(false) }
+        }
+        .transition(.identity)
     }
 
     // MARK: - Actions
@@ -792,7 +811,10 @@ public struct PlayView: View {
         controllers.onState = { [input, menuGate] pad in
             input.applyPhysical(menuGate.filter(pad))
         }
-        controllers.onMenu = { session.toggleMenuFromController() }
+        controllers.onMenu = {
+            guard !session.menuOpen || menuAcceptsControllerInput else { return }
+            session.toggleMenuFromController()
+        }
         controllers.start()
     }
 

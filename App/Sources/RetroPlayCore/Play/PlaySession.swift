@@ -179,7 +179,7 @@ public final class PlaySession {
     }
 
     public func setMenuOpen(_ open: Bool) {
-        guard open != menuOpen else { return }
+        guard !leaving, open != menuOpen else { return }
         menuOpen = open
         if open {
             environment.releaseInput()

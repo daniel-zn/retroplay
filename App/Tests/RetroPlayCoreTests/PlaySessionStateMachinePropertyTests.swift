@@ -857,4 +857,32 @@ final class PlaySessionStateMachinePropertyTests: XCTestCase {
             XCTAssertEqual(tracker.openBackgroundTasks, 0, "Background task leaked (T7)")
         }
     }
+
+    /// Closing the pause menu while Quit auto-save is running leaves the menu open on “Saving…” and never resumes the core.
+    func testSetMenuOpenIgnoredWhileLeaving() async throws {
+        let fixture = try makeFixture(system: .gba, supportsSaveState: true, failFirstROMLoad: false, seed: 1)
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+
+        let session = fixture.session
+        await session.boot()
+        let core = try XCTUnwrap(session.core as? ProbeCore)
+
+        session.setMenuOpen(true)
+        XCTAssertTrue(session.menuOpen)
+        XCTAssertTrue(core.paused)
+
+        let leaveTask = Task { @MainActor in
+            await session.leave(autoSave: true)
+        }
+        await Self.coopYield(1)
+        XCTAssertTrue(session.leaving)
+
+        session.setMenuOpen(false)
+        XCTAssertTrue(session.menuOpen, "setMenuOpen(false) must not hide the pause menu while leaving")
+        XCTAssertTrue(core.paused, "core must remain paused while leaving")
+
+        await leaveTask.value
+        XCTAssertTrue(session.menuOpen)
+        XCTAssertTrue(core.stopped)
+    }
 }

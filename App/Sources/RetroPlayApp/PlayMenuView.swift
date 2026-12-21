@@ -15,6 +15,8 @@ struct PlayMenuView: View {
     let busy: Bool
     /// Quit was chosen and the exit save is running: the menu is locked and says so.
     let leaving: Bool
+    /// False while a sheet or alert (Files picker, Replace Save?) is presented above the menu.
+    var acceptsExternalInput: Bool = true
     let hasController: Bool
     /// The connected controller, named under Options (not over the game).
     var controllerName: String? = nil
@@ -38,13 +40,22 @@ struct PlayMenuView: View {
     @State private var showOptions = false
     /// The menu's content height, so the scroll view is no taller than what it holds.
     @State private var contentHeight: CGFloat = 0
-    /// The controller cursor.
+    /// Section waiting to scroll into view once its rows finish laying out.
+    @State private var pendingReveal: MenuItem?
+    /// The controller / keyboard cursor.
     @State private var focus: MenuItem?
+    /// Tracks whether keyboard navigation activated the cursor (so controller disconnect keeps it).
+    @State private var usedKeyboard = false
     @Environment(ControllerNavigator.self) private var navigator
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
 
-    /// Everything the controller cursor can land on, top to bottom.
+    /// Landscape on phones: tighter vertical rhythm and a wider card so top-level actions
+    /// fit without scrolling even at large Dynamic Type.
+    private var isCompactHeight: Bool { verticalSizeClass == .compact }
+
+    /// Everything the controller/keyboard cursor can land on, top to bottom.
     fileprivate enum MenuItem: Hashable {
-        case resume, save, saves, saveEntry(Int), reset, importSave
+        case resume, save, saves, saveEntry(Int), importSave, reset
         case options, haptics, smooth, resolution, touchWithController, fill, quit
     }
 
@@ -54,7 +65,7 @@ struct PlayMenuView: View {
         items.append(.saves)
         if showSaves {
             items += saveEntries.indices.map(MenuItem.saveEntry)
-            items += [.reset, .importSave]
+            items += [.importSave, .reset]
         }
         items.append(.options)
         if showOptions {
@@ -81,7 +92,7 @@ struct PlayMenuView: View {
             .scrollBounceBehavior(.basedOnSize)
             .scrollIndicators(.automatic)
             .frame(maxHeight: contentHeight > 0 ? contentHeight : .infinity)
-            .frame(maxWidth: 360)
+            .frame(maxWidth: isCompactHeight ? 480 : 360)
             .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
             .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 28, style: .continuous))
             .accessibilityElement(children: .contain)
@@ -90,18 +101,52 @@ struct PlayMenuView: View {
                 guard let item else { return }
                 withAnimation(.easeOut(duration: 0.15)) { proxy.scrollTo(item) }
             }
+            .onChange(of: contentHeight) { oldHeight, newHeight in
+                guard newHeight > oldHeight, let target = pendingReveal else { return }
+                pendingReveal = nil
+                withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(target, anchor: .top) }
+            }
             .onChange(of: showSaves) { _, open in
-                if open { reveal(.saves, proxy) }
+                if open {
+                    pendingReveal = .saves
+                } else if pendingReveal == .saves {
+                    pendingReveal = nil
+                }
             }
             .onChange(of: showOptions) { _, open in
-                if open { reveal(.options, proxy) }
+                if open {
+                    pendingReveal = .options
+                } else if pendingReveal == .options {
+                    pendingReveal = nil
+                }
             }
         }
         }
         // Past AX1 the menu no longer fits a phone-width card even stacked.
         .dynamicTypeSize(...DynamicTypeSize.accessibility1)
         .environment(\.colorScheme, .dark)
-        .onAppear { if navigator.isConnected { focus = .resume } }
+        .background { keyboardShortcuts }
+        .onAppear {
+            if navigator.isConnected { focus = .resume }
+        }
+        .onChange(of: navigator.isConnected) { _, connected in
+            if connected {
+                if focus == nil { focus = .resume }
+            } else if !usedKeyboard {
+                focus = nil
+            }
+        }
+        .onChange(of: menuItems) { _, items in
+            guard let current = focus, !items.contains(current) else { return }
+            switch current {
+            case .saveEntry, .importSave, .reset:
+                focus = items.contains(.saves) ? .saves : items.first
+            case .haptics, .smooth, .resolution, .touchWithController, .fill:
+                focus = items.contains(.options) ? .options : items.first
+            default:
+                focus = items.first
+            }
+        }
         .onChange(of: navigator.event) { _, event in
             guard let event, event.context == .pauseMenu, !confirmRestart else { return }
             handle(event.command)
@@ -114,24 +159,33 @@ struct PlayMenuView: View {
         }
     }
 
-    /// Height/width of the circular quick actions (Save state, AirPlay).
-    private static let quickActionSize: CGFloat = 52
-    /// Minimum label height inside `.buttonStyle(.glass)` tiles so they match the 46 pt row rhythm.
-    private static let tileLabelMinHeight: CGFloat = 32
+    /// Height/width of the circular quick actions (Save State, AirPlay).
+    private var quickActionSize: CGFloat { isCompactHeight ? 44 : 52 }
+    /// Inner icon box inside `.buttonStyle(.glass).buttonBorderShape(.circle)` so its outer
+    /// circle matches `quickActionSize` (glass adds 7 pt padding on each side).
+    private var quickActionIconFrame: CGFloat { quickActionSize - 14 }
+    /// Minimum label height inside `.buttonStyle(.glass)` tiles so they match the row rhythm.
+    private var tileLabelMinHeight: CGFloat { isCompactHeight ? 26 : 32 }
 
     private var content: some View {
-        VStack(spacing: 12) {
-            VStack(spacing: 4) {
+        VStack(spacing: isCompactHeight ? 8 : 12) {
+            VStack(spacing: isCompactHeight ? 2 : 4) {
                 Text(title)
                     .font(RetroPlayFont.titleFace(.title3))
+                    .multilineTextAlignment(.center)
                     .lineLimit(1)
                     .minimumScaleFactor(0.5)
                     .retroPlayTitleGlitch(title)
                 Text(systemName)
                     .font(RetroPlayFont.subheadline)
                     .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
             }
-            .padding(.bottom, 4)
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(.isHeader)
+            .padding(.bottom, isCompactHeight ? 0 : 4)
 
             Button(action: onResume) {
                 Label("Resume", systemImage: "play.fill")
@@ -140,28 +194,50 @@ struct PlayMenuView: View {
                     .frame(maxWidth: .infinity)
             }
             .buttonStyle(.glassProminent)
-            .controlSize(.large)
-            .menuFocus(.resume, current: focus, cornerRadius: 22)
+            .buttonBorderShape(.capsule)
+            .controlSize(isCompactHeight ? .regular : .large)
+            .menuFocus(.resume, current: focus, in: Capsule())
 
-            // Quick actions: icon only.
-            HStack(spacing: 14) {
-                Button(action: onSave) {
-                    Image(systemName: "square.and.arrow.down")
-                        .font(.system(size: 19, weight: .semibold))
-                        .frame(width: 38, height: 38)
+            // Quick actions: matching circular glass controls with short visual captions
+            // (captions are hidden from VoiceOver since each button carries its own label).
+            HStack(spacing: 12) {
+                VStack(spacing: 4) {
+                    Button(action: onSave) {
+                        Image(systemName: "square.and.arrow.down")
+                            .font(.system(size: isCompactHeight ? 17 : 19, weight: .semibold))
+                            .frame(width: quickActionIconFrame, height: quickActionIconFrame)
+                    }
+                    .buttonStyle(.glass)
+                    .buttonBorderShape(.circle)
+                    .tint(.white)
+                    .accessibilityLabel("Save State")
+                    .accessibilityHint("Saves your current progress")
+                    .disabled(!supportsSaveState || busy)
+                    .menuFocus(.save, current: focus, in: Circle())
+                    Text("Save State")
+                        .font(RetroPlayFont.caption)
+                        .foregroundStyle(.white.opacity(supportsSaveState && !busy ? 0.75 : 0.35))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
+                        .accessibilityHidden(true)
                 }
-                .buttonStyle(.glass)
-                .buttonBorderShape(.circle)
-                .tint(.white)
-                .accessibilityLabel("Save state")
-                .disabled(!supportsSaveState || busy)
-                .menuFocus(.save, current: focus, cornerRadius: Self.quickActionSize / 2)
-                AirPlayRoutePicker()
-                    .frame(width: Self.quickActionSize, height: Self.quickActionSize)
-                    .glassEffect(.regular.interactive(), in: Circle())
-                    .accessibilityLabel("AirPlay display")
+                .frame(width: isCompactHeight ? 96 : 104)
+
+                VStack(spacing: 4) {
+                    AirPlayRoutePicker()
+                        .frame(width: quickActionSize, height: quickActionSize)
+                        .glassEffect(.regular.interactive(), in: Circle())
+                        .accessibilityLabel("AirPlay display")
+                    Text("AirPlay")
+                        .font(RetroPlayFont.caption)
+                        .foregroundStyle(.white.opacity(0.75))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
+                        .accessibilityHidden(true)
+                }
+                .frame(width: isCompactHeight ? 96 : 104)
             }
-            .padding(.vertical, 4)
+            .padding(.vertical, isCompactHeight ? 0 : 2)
 
             savesGroup
 
@@ -189,16 +265,17 @@ struct PlayMenuView: View {
                         .menuFocus(.fill, current: focus, cornerRadius: 6)
                 }
                 .padding(.top, 8)
-                // Inside the group: it clips its rows to its own width, and a switch draws a
-                // little past its frame (its rounded end was sliced flat at the group's edge).
-                .padding(.horizontal, 4)
+                // Inside the group: it clips its rows to its own bounds, and both UISwitch and the
+                // 5 pt controller/keyboard focus ring draw past the row frame.
+                .padding(.horizontal, 6)
+                .padding(.bottom, 6)
             } label: {
                 Label("Options", systemImage: "slider.horizontal.3")
                     .foregroundStyle(.white)
                     .menuFocus(.options, current: focus, cornerRadius: 6)
-                    .padding(.leading, 4)
             }
             .font(RetroPlayFont.headline)
+            .padding(.horizontal, 4)
 
             if leaving {
                 HStack(spacing: 8) {
@@ -208,14 +285,14 @@ struct PlayMenuView: View {
                         .font(RetroPlayFont.headline)
                 }
                 .frame(maxWidth: .infinity)
-                .frame(minHeight: 46)
+                .frame(minHeight: isCompactHeight ? 40 : 46)
                 .accessibilityElement(children: .combine)
             } else {
                 Button(role: .destructive, action: onQuit) {
                     Label("Quit Game", systemImage: "xmark")
                         .font(RetroPlayFont.headline)
                         .foregroundStyle(.red)
-                        .frame(maxWidth: .infinity, minHeight: Self.tileLabelMinHeight)
+                        .frame(maxWidth: .infinity, minHeight: tileLabelMinHeight)
                 }
                 .buttonStyle(.glass)
                 .buttonBorderShape(.roundedRectangle(radius: 14))
@@ -225,15 +302,8 @@ struct PlayMenuView: View {
             }
         }
         .disabled(leaving)
-        .padding(20)
-    }
-
-    /// An opened section: its header at the top once its rows have laid out.
-    private func reveal(_ item: MenuItem, _ proxy: ScrollViewProxy) {
-        Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(200))
-            withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(item, anchor: .top) }
-        }
+        .padding(.horizontal, isCompactHeight ? 18 : 20)
+        .padding(.vertical, isCompactHeight ? 12 : 20)
     }
 }
 
@@ -245,10 +315,32 @@ extension View {
     ) -> some View {
         controllerFocusRing(current == item, cornerRadius: cornerRadius).id(item)
     }
+
+    fileprivate func menuFocus<S: InsettableShape>(
+        _ item: PlayMenuView.MenuItem,
+        current: PlayMenuView.MenuItem?,
+        in shape: S
+    ) -> some View {
+        controllerFocusRing(current == item, in: shape).id(item)
+    }
 }
 
 extension PlayMenuView {
-    /// Up / down move the cursor, A does what a tap would, B resumes the game.
+    /// Hardware keyboard navigation: arrows move focus (and adjust PSP resolution / switch
+    /// between Import and Reset), Return or Space activates. Escape is handled by
+    /// `GameControllerInput`.
+    private func handleKeyboard(_ command: ControllerNavCommand) {
+        guard acceptsExternalInput, !leaving, !confirmRestart else { return }
+        usedKeyboard = true
+        if command == .confirm, focus == nil {
+            activate(.resume)
+            return
+        }
+        handle(command)
+    }
+
+    /// Up / down move the cursor, left / right move across side-by-side actions or step PSP
+    /// resolution, A does what a tap would, B resumes the game.
     private func handle(_ command: ControllerNavCommand) {
         guard !leaving else { return }
         let items = menuItems
@@ -259,10 +351,30 @@ extension PlayMenuView {
         switch command {
         case .up: focus = items[max(0, index - 1)]
         case .down: focus = items[min(items.count - 1, index + 1)]
+        case .left:
+            if current == .reset, items.contains(.importSave) {
+                focus = .importSave
+            } else if current == .resolution {
+                stepResolution(-1)
+            }
+        case .right:
+            if current == .importSave, items.contains(.reset) {
+                focus = .reset
+            } else if current == .resolution {
+                stepResolution(1)
+            }
         case .confirm: activate(current)
         case .back: onResume()
-        case .left, .right, .previousPage, .nextPage: break
+        case .previousPage, .nextPage: break
         }
+    }
+
+    private func stepResolution(_ delta: Int) {
+        guard let pspResolution else { return }
+        let all = PSPRenderResolution.allCases
+        let index = all.firstIndex { $0.rawValue == pspResolution.wrappedValue } ?? 0
+        let next = min(max(index + delta, 0), all.count - 1)
+        pspResolution.wrappedValue = all[next].rawValue
     }
 
     private func activate(_ item: MenuItem) {
@@ -300,6 +412,7 @@ extension PlayMenuView {
             Text("Resolution")
                 .font(RetroPlayFont.subheadline)
                 .foregroundStyle(.white.opacity(0.6))
+                .accessibilityHidden(true)
             Picker("Resolution", selection: selection) {
                 ForEach(PSPRenderResolution.allCases) { option in
                     Text(option.title)
@@ -312,8 +425,8 @@ extension PlayMenuView {
         }
     }
 
-    /// Saves dropdown: the game's in-game save, every save state (newest first), Reset,
-    /// battery-save import.
+    /// Saves dropdown: the game's in-game save, every save state (newest first), battery-save
+    /// import, and destructive Reset last.
     private var savesGroup: some View {
         DisclosureGroup(isExpanded: $showSaves) {
             VStack(spacing: 8) {
@@ -322,12 +435,14 @@ extension PlayMenuView {
                         symbol: "memorychip",
                         title: PlaySavesMenuContent.inGameTitle,
                         date: inGameSaveDate == .distantPast ? nil : inGameSaveDate,
+                        subtitle: inGameSaveDate == .distantPast ? "Loaded automatically" : nil,
                         showChevron: false
                     )
-                    .foregroundStyle(.white)
+                    .foregroundStyle(.white.opacity(0.85))
                     .padding(.horizontal, 12)
                     .padding(.vertical, 8)
                     .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .accessibilityHint("Loaded automatically by the game")
                     .accessibilityIdentifier("pauseMenu.inGameSave")
                 }
                 if saveEntries.isEmpty, inGameSaveDate == nil {
@@ -358,6 +473,19 @@ extension PlayMenuView {
                 }
 
                 HStack(spacing: 10) {
+                    Button(action: onImportSave) {
+                        Label("Import", systemImage: "square.and.arrow.down.on.square")
+                            .font(RetroPlayFont.headline)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.5)
+                            .frame(maxWidth: .infinity, minHeight: tileLabelMinHeight)
+                    }
+                    .buttonStyle(.glass)
+                    .buttonBorderShape(.roundedRectangle(radius: 14))
+                    .tint(.white)
+                    .disabled(busy)
+                    .accessibilityLabel(PlaySavesMenuContent.importTitle)
+                    .menuFocus(.importSave, current: focus)
                     Button(role: .destructive) {
                         confirmRestart = true
                     } label: {
@@ -366,29 +494,21 @@ extension PlayMenuView {
                             .foregroundStyle(.red)
                             .lineLimit(1)
                             .minimumScaleFactor(0.5)
-                            .frame(maxWidth: .infinity, minHeight: Self.tileLabelMinHeight)
+                            .frame(maxWidth: .infinity, minHeight: tileLabelMinHeight)
                     }
                     .buttonStyle(.glass)
                     .buttonBorderShape(.roundedRectangle(radius: 14))
                     .tint(.red)
                     .disabled(busy)
+                    .accessibilityHint("Deletes all save states and starts the game over")
                     .menuFocus(.reset, current: focus)
-                    Button(action: onImportSave) {
-                        Label("Import", systemImage: "square.and.arrow.down.on.square")
-                            .font(RetroPlayFont.headline)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.5)
-                            .frame(maxWidth: .infinity, minHeight: Self.tileLabelMinHeight)
-                    }
-                    .buttonStyle(.glass)
-                    .buttonBorderShape(.roundedRectangle(radius: 14))
-                    .tint(.white)
-                    .disabled(busy)
-                    .accessibilityLabel(PlaySavesMenuContent.importTitle)
-                    .menuFocus(.importSave, current: focus)
                 }
             }
             .padding(.top, 8)
+            // DisclosureGroup clips its expanded content to its own bounds; leave room for the
+            // 5 pt controller/keyboard focus ring on all edges.
+            .padding(.horizontal, 6)
+            .padding(.bottom, 6)
         } label: {
             Label(PlaySavesMenuContent.title, systemImage: "tray.full")
                 .foregroundStyle(.white)
@@ -397,6 +517,33 @@ extension PlayMenuView {
         .font(RetroPlayFont.headline)
         .padding(.horizontal, 4)
     }
+
+    /// Native SwiftUI keyboard shortcuts for moving focus and activating items in the pause
+    /// menu. Escape is owned by `GameControllerInput` so it toggles the menu once without
+    /// racing. Kept mounted for the lifetime of the menu so modal dismissals never drop
+    /// shortcut registration; `handleKeyboard` ignores input while a sheet/alert is active.
+    private var keyboardShortcuts: some View {
+        Group {
+            Button("") { handleKeyboard(.up) }
+                .keyboardShortcut(.upArrow, modifiers: [])
+            Button("") { handleKeyboard(.down) }
+                .keyboardShortcut(.downArrow, modifiers: [])
+            Button("") { handleKeyboard(.left) }
+                .keyboardShortcut(.leftArrow, modifiers: [])
+            Button("") { handleKeyboard(.right) }
+                .keyboardShortcut(.rightArrow, modifiers: [])
+            Button("") { handleKeyboard(.confirm) }
+                .keyboardShortcut(.return, modifiers: [])
+            Button("") { handleKeyboard(.confirm) }
+                .keyboardShortcut(.space, modifiers: [])
+        }
+        .buttonStyle(.plain)
+        .labelsHidden()
+        .frame(width: 1, height: 1)
+        .opacity(0)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
 }
 
 /// A save row (the game's own battery/SAVEDATA save or one of its save states).
@@ -404,6 +551,7 @@ private struct SaveMenuRow: View {
     let symbol: String
     let title: String
     let date: Date?
+    var subtitle: String? = nil
     let showChevron: Bool
 
     var body: some View {
@@ -419,6 +567,12 @@ private struct SaveMenuRow: View {
                     .minimumScaleFactor(0.6)
                 if let date {
                     Text(date, format: .dateTime.month(.abbreviated).day().hour().minute())
+                        .font(RetroPlayFont.caption)
+                        .foregroundStyle(.white.opacity(0.6))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.6)
+                } else if let subtitle {
+                    Text(subtitle)
                         .font(RetroPlayFont.caption)
                         .foregroundStyle(.white.opacity(0.6))
                         .lineLimit(1)

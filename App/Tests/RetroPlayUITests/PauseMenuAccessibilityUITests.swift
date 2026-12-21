@@ -68,6 +68,10 @@ final class PauseMenuAccessibilityUITests: XCTestCase {
         guard let labels = reachable(app, menu: true, name) else { return }
         XCTAssertTrue(labels.contains { $0.hasPrefix("resume") }, "\(name): the menu isn't reachable: \(labels)")
         XCTAssertTrue(labels.contains { $0.hasPrefix("saves") }, "\(name): Saves isn't reachable: \(labels)")
+        XCTAssertEqual(labels.filter { $0.hasPrefix("save state") }.count, 1,
+                       "\(name): Save State should be announced once by VoiceOver, got \(labels)")
+        XCTAssertEqual(labels.filter { $0.hasPrefix("airplay") }.count, 1,
+                       "\(name): AirPlay should be announced once by VoiceOver, got \(labels)")
         for (what, matches) in behind {
             XCTAssertFalse(labels.contains(where: matches), "\(name): VoiceOver reaches \(what) behind the open menu")
         }
