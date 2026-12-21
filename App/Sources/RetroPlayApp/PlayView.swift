@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#if DEBUG
+import GameController
+#endif
 import SwiftUI
 import UIKit
 import RetroPlayCore
@@ -53,9 +56,7 @@ public struct PlayView: View {
 
     @State private var session: PlaySession
     @State private var input: PadInputModel
-    @State private var controllers = GameControllerInput()
-    /// Keeps controller presses made in the pause menu out of the game.
-    @State private var menuGate = MenuInputGateBox()
+    @State private var controllers: GameControllerInput
     @State private var sawFirstFrame = false
     @State private var slowStartHint = false
     @State private var showSaveImporter = false
@@ -65,8 +66,16 @@ public struct PlayView: View {
         self.romURL = romURL
         self.libraryGames = libraryGames
         let input = PadInputModel(system: game.systemID)
+        let controllers = GameControllerInput()
         _input = State(initialValue: input)
-        _session = State(initialValue: Self.makeSession(game: game, romURL: romURL, libraryGames: libraryGames, input: input))
+        _controllers = State(initialValue: controllers)
+        _session = State(initialValue: Self.makeSession(
+            game: game,
+            romURL: romURL,
+            libraryGames: libraryGames,
+            input: input,
+            controllers: controllers
+        ))
         // PSP's 16:9 screen would shrink too far between the columns, so it fills by default.
         _landscapeFill = AppStorage(
             // PSP, GBA and DS: the picture at full size, the controls over it.
@@ -82,7 +91,8 @@ public struct PlayView: View {
         game: LibraryGame,
         romURL: URL,
         libraryGames: [LibraryGame],
-        input: PadInputModel
+        input: PadInputModel,
+        controllers: GameControllerInput
     ) -> PlaySession {
         let casting = CastingCoordinator.shared
         let importer = SaveGameImporter()
@@ -97,6 +107,8 @@ public struct PlayView: View {
                 input.onChange = core.map { instance in { [weak instance] state in instance?.setInput(state) } }
             },
             releaseInput: { input.releaseAll() },
+            applyPhysicalInput: { input.applyPhysical($0) },
+            currentPhysicalInput: { controllers.currentSnapshot() },
             attachVideo: { casting.attach(video: $0) },
             audio: {
                 let defaults = UserDefaults.standard
@@ -259,10 +271,6 @@ public struct PlayView: View {
             case .background: session.scenePhaseChanged(.background)
             @unknown default: break
             }
-        }
-        // The session pauses and resumes the game; the menu's own input gate lives here.
-        .onChange(of: session.menuOpen) { _, open in
-            input.applyPhysical(menuGate.setMenuOpen(open))
         }
         // Controller navigation pauses while a file picker or alert sits above the menu.
         .onChange(of: menuAcceptsControllerInput, initial: true) { _, accepts in
@@ -780,7 +788,6 @@ public struct PlayView: View {
                 inGameSaveDate: session.inGameSaveDate,
                 busy: session.busy || session.leaving || session.importingSave,
                 leaving: session.leaving,
-                acceptsExternalInput: menuAcceptsControllerInput,
                 hasController: controllers.hasController,
                 controllerName: controllers.controllerName,
                 haptics: $haptics,
@@ -808,12 +815,15 @@ public struct PlayView: View {
     // MARK: - Actions
 
     private func startControllers() {
-        controllers.onState = { [input, menuGate] pad in
-            input.applyPhysical(menuGate.filter(pad))
+        controllers.onState = { [session] pad in
+            session.applyPhysicalInput(pad)
         }
         controllers.onMenu = {
             guard !session.menuOpen || menuAcceptsControllerInput else { return }
             session.toggleMenuFromController()
+        }
+        controllers.onMenuKey = { [navigator] key, pressed in
+            navigator.handleKey(key, pressed: pressed)
         }
         controllers.start()
     }
@@ -872,11 +882,37 @@ public struct PlayView: View {
             NSLog("RP_SMOKE %@ pulsed Start+A", system.rawValue)
         }
         // `-RetroPlaySmokeMenu YES`: open the pause menu after the presses, for screenshots.
+        // `-RetroPlaySmokeMenuKeys up,down,down`: feed keys into `GameControllerInput.handleKey`
+        // once the menu is open (XCUITest `typeKey` does not deliver to `GCKeyboard.coalesced`).
         if UserDefaults.standard.bool(forKey: "RetroPlaySmokeMenu") {
             Task { @MainActor in
                 try? await Task.sleep(for: .seconds(5))
                 session.setMenuOpen(true)
+                if let sequence = UserDefaults.standard.string(forKey: "RetroPlaySmokeMenuKeys"),
+                   !sequence.isEmpty {
+                    try? await Task.sleep(for: .milliseconds(1500))
+                    for token in sequence.split(separator: ",") {
+                        guard let key = Self.smokeKeyCode(String(token)) else { continue }
+                        controllers.handleKey(key, pressed: true)
+                        try? await Task.sleep(for: .milliseconds(80))
+                        controllers.handleKey(key, pressed: false)
+                        try? await Task.sleep(for: .milliseconds(150))
+                    }
+                }
             }
+        }
+    }
+
+    private static func smokeKeyCode(_ token: String) -> GCKeyCode? {
+        switch token.trimmingCharacters(in: .whitespaces).lowercased() {
+        case "up": return .upArrow
+        case "down": return .downArrow
+        case "left": return .leftArrow
+        case "right": return .rightArrow
+        case "return": return .returnOrEnter
+        case "space": return .spacebar
+        case "escape": return .escape
+        default: return nil
         }
     }
     #endif
@@ -973,15 +1009,6 @@ private struct ChromeButtonLabel: View {
             }
             .contentShape(shape)
     }
-}
-
-/// `MenuInputGate` shared between the controller callback and the menu state.
-@MainActor
-final class MenuInputGateBox {
-    private var gate = MenuInputGate()
-
-    func filter(_ pad: PhysicalPadState) -> PhysicalPadState { gate.filter(pad) }
-    func setMenuOpen(_ open: Bool) -> PhysicalPadState { gate.setMenuOpen(open) }
 }
 
 /// Three views in a row: the middle one centred, the first ending and the last starting

@@ -18,6 +18,11 @@ public struct PlaySessionEnvironment {
     public var routeInput: @MainActor ((any EmulatorCore)?) -> Void
     /// Lets go of every held touch and button.
     public var releaseInput: @MainActor () -> Void
+    /// Applies gated physical controller/keyboard state to the input model.
+    public var applyPhysicalInput: @MainActor (PhysicalPadState) -> Void
+    /// Reads the live physical controller/keyboard state right now (used when the pause menu
+    /// closes so held buttons are masked even before the next controller event arrives).
+    public var currentPhysicalInput: @MainActor () -> PhysicalPadState?
     /// Shows this core's picture on an external display (nil: none).
     public var attachVideo: @MainActor (VideoFrameStore?) -> Void
     public var audio: @MainActor () -> (enabled: Bool, respectSilentSwitch: Bool)
@@ -42,6 +47,8 @@ public struct PlaySessionEnvironment {
         inputState: @escaping @MainActor () -> EmulatorInputState,
         routeInput: @escaping @MainActor ((any EmulatorCore)?) -> Void,
         releaseInput: @escaping @MainActor () -> Void,
+        applyPhysicalInput: @escaping @MainActor (PhysicalPadState) -> Void = { _ in },
+        currentPhysicalInput: @escaping @MainActor () -> PhysicalPadState? = { nil },
         attachVideo: @escaping @MainActor (VideoFrameStore?) -> Void,
         audio: @escaping @MainActor () -> (enabled: Bool, respectSilentSwitch: Bool),
         beginBackgroundTask: @escaping @MainActor (String) -> @MainActor () -> Void,
@@ -59,6 +66,8 @@ public struct PlaySessionEnvironment {
         self.inputState = inputState
         self.routeInput = routeInput
         self.releaseInput = releaseInput
+        self.applyPhysicalInput = applyPhysicalInput
+        self.currentPhysicalInput = currentPhysicalInput
         self.attachVideo = attachVideo
         self.audio = audio
         self.beginBackgroundTask = beginBackgroundTask
@@ -137,6 +146,8 @@ public final class PlaySession {
 
     @ObservationIgnored private var sessionToken = 0
     @ObservationIgnored private let loadQueue = PlayLoadQueue()
+    /// Keeps pause-menu presses (and buttons/keys still held when the menu closes) out of the game.
+    @ObservationIgnored private var menuGate = MenuInputGate()
 
     public init(game: LibraryGame, romURL: URL, environment: PlaySessionEnvironment) {
         self.game = game
@@ -178,14 +189,28 @@ public final class PlaySession {
         core?.resume()
     }
 
+    /// Routes physical controller/keyboard input through the pause-menu gate so buttons held
+    /// while the menu is open (or still held when it closes) stay out of the game until released.
+    public func applyPhysicalInput(_ pad: PhysicalPadState) {
+        environment.applyPhysicalInput(menuGate.filter(pad))
+    }
+
     public func setMenuOpen(_ open: Bool) {
         guard !leaving, open != menuOpen else { return }
         menuOpen = open
         if open {
+            _ = menuGate.setMenuOpen(true)
             environment.releaseInput()
             core?.pause()
             inGameSaveDate = InGameSave.lastSaved(for: game, in: environment.libraryGames(), paths: paths)
         } else {
+            // Snapshot live hardware input before lifting the gate so a button or key held when
+            // the menu closes (e.g. pad A on Resume or keyboard Return) is masked even if the
+            // menu-close action ran ahead of the controller's valueChangedHandler.
+            if let live = environment.currentPhysicalInput() {
+                _ = menuGate.filter(live)
+            }
+            environment.applyPhysicalInput(menuGate.setMenuOpen(false))
             resumeIfActive()
         }
     }

@@ -18,11 +18,12 @@ final class PauseMenuBehaviorUITests: XCTestCase {
     private func launchPaused(
         orientation: UIDeviceOrientation = .portrait,
         size: String = "UICTContentSizeCategoryL",
-        appearance: String = "dark"
+        appearance: String = "dark",
+        menuKeys: String? = nil
     ) -> XCUIApplication {
         XCUIDevice.shared.orientation = orientation
         let app = XCUIApplication()
-        app.launchArguments = [
+        var args = [
             "-UIPreferredContentSizeCategoryName", size,
             "-retroplay.appearance", appearance,
             "-RetroPlaySmokeSystem", "nes",
@@ -30,12 +31,18 @@ final class PauseMenuBehaviorUITests: XCTestCase {
             "-retroplay.touchWithController", "YES",
             "-RetroPlayTitleGlitchFrame", "-1",
         ]
+        if let menuKeys {
+            args += ["-RetroPlaySmokeMenuKeys", menuKeys]
+        }
+        app.launchArguments = args
         app.launchRetroPlay()
         let resume = app.buttons.labelled("Resume")
         XCTAssertTrue(resume.waitForExistence(timeout: 45), "Pause menu did not appear")
-        let menu = app.descendants(matching: .any)["playMenu"].firstMatch
-        XCTAssertTrue(menu.waitForExistence(timeout: 10), "playMenu container missing")
-        waitUntilStill(menu)
+        if menuKeys == nil {
+            let menu = app.descendants(matching: .any)["playMenu"].firstMatch
+            XCTAssertTrue(menu.waitForExistence(timeout: 10), "playMenu container missing")
+            waitUntilStill(menu)
+        }
         return app
     }
 
@@ -137,52 +144,169 @@ final class PauseMenuBehaviorUITests: XCTestCase {
                       "Destructive Reset (\(resetButton.frame)) should come after Import (\(importButton.frame))")
     }
 
-    /// Hardware keyboard navigation moves focus through the pause menu in order (including Left/Right across Import and Reset), activates items, and resumes via Resume.
+    /// Hardware keyboard navigation routed through `GameControllerInput` -> `ControllerNavigator` moves focus in order, expands Saves on Return, and dismisses the menu on Escape.
     @MainActor
     func testKeyboardNavigation() {
-        let app = launchPaused(orientation: .portrait)
-        defer { app.terminate() }
+        // 1. Up normalizes focus to Resume, Down -> Save State -> Saves, Return expands Saves.
+        do {
+            let app = launchPaused(orientation: .portrait, menuKeys: "up,down,down,return")
+            defer { app.terminate() }
 
-        let resume = app.buttons.labelled("Resume")
-        let reset = app.buttons.labelled("Reset")
-
-        // Up normalizes focus to Resume whether or not a virtual controller is connected;
-        // Down -> Save State -> Saves; Space activates Saves (PlayMenuView binds both
-        // Return and Space; XCUITest on iOS drops bare .return without a text field).
-        app.typeKey(.upArrow, modifierFlags: [])
-        app.typeKey(.downArrow, modifierFlags: [])
-        app.typeKey(.downArrow, modifierFlags: [])
-        app.typeKey(.space, modifierFlags: [])
-        XCTAssertTrue(reset.waitForExistence(timeout: 5),
-                      "Keyboard Down/Down/Space did not expand Saves")
-        attachScreen("behavior-keyboard-saves-open")
-
-        // Step past any existing save-state rows to Import, then Right -> Reset, Space -> Reset Game? alert.
-        let saveRowCount = app.buttons.matching(
-            NSPredicate(format: "label CONTAINS[c] %@ OR label CONTAINS[c] %@", "Latest save", "Previous save")
-        ).count
-        for _ in 0..<(saveRowCount + 1) {
-            app.typeKey(.downArrow, modifierFlags: [])
+            let reset = app.buttons.labelled("Reset")
+            let importButton = app.buttons.labelled("Import Battery Save…")
+            XCTAssertTrue(reset.waitForExistence(timeout: 10),
+                          "Keyboard Up/Down/Down/Return through GameControllerInput did not expand Saves")
+            XCTAssertTrue(importButton.exists, "Import Battery Save missing after keyboard expand")
+            attachScreen("behavior-keyboard-saves-open")
         }
-        attachScreen("behavior-keyboard-import-focused")
-        app.typeKey(.rightArrow, modifierFlags: [])
-        attachScreen("behavior-keyboard-reset-focused")
-        app.typeKey(.space, modifierFlags: [])
-        let alert = app.alerts.matching(NSPredicate(format: "label CONTAINS[c] %@", "Reset Game")).firstMatch
-        XCTAssertTrue(alert.waitForExistence(timeout: 5),
-                      "Keyboard Down/Right/Space did not trigger Reset Game confirmation alert")
-        alert.buttons.labelled("Cancel").tap()
-        XCTAssertTrue(alert.waitForNonExistence(timeout: 5), "Reset Game alert did not dismiss")
 
-        // Left returns focus from Reset to Import after alert dismissal, then Up back to Resume + Space resumes.
-        app.typeKey(.leftArrow, modifierFlags: [])
-        attachScreen("behavior-keyboard-after-alert-left")
-        for _ in 0..<(saveRowCount + 3) {
-            app.typeKey(.upArrow, modifierFlags: [])
+        // 2. Escape dismisses the pause menu through GameControllerInput.onMenu.
+        do {
+            let app = launchPaused(orientation: .portrait, menuKeys: "escape")
+            defer { app.terminate() }
+
+            let resume = app.buttons.labelled("Resume")
+            XCTAssertTrue(resume.waitForNonExistence(timeout: 10),
+                          "Keyboard Escape through GameControllerInput did not dismiss the pause menu")
         }
-        app.typeKey(.space, modifierFlags: [])
-        XCTAssertTrue(resume.waitForNonExistence(timeout: 5),
-                      "Keyboard Up to Resume + Space did not dismiss the pause menu")
+    }
+
+    /// Focus rings on the Saves disclosure header and Options sub-rows span the full row width (matching Resume) in both portrait and landscape.
+    @MainActor
+    func testFocusRingSpansFullRowOnSavesAndOptionsSubRows() {
+        for (orientation, name) in [(UIDeviceOrientation.portrait, "portrait"),
+                                    (.landscapeLeft, "landscape")] {
+            // 1. Focus on Saves disclosure header (Up -> Resume, Down -> Save State -> Saves).
+            do {
+                let app = launchPaused(orientation: orientation, menuKeys: "up,down,down")
+                defer { app.terminate() }
+
+                let menu = app.descendants(matching: .any)["playMenu"].firstMatch
+                let resume = app.buttons.labelled("Resume")
+                let saves = menuItem(app, "Saves")
+                XCTAssertTrue(menu.waitForExistence(timeout: 10) && resume.exists && saves.exists,
+                              "\(name): top-level rows missing")
+
+                let savesSpan = waitForAccentRing(
+                    rowFrame: { saves.frame },
+                    cardFrame: { menu.frame },
+                    landscape: orientation.isLandscape,
+                    timeout: 8
+                )
+                attachScreen("behavior-focus-\(name)-saves")
+                XCTAssertNotNil(savesSpan, "\(name): Saves focus ring not visible")
+                if let span = savesSpan {
+                    let ringWidth = span.maxX - span.minX
+                    XCTAssertGreaterThanOrEqual(
+                        ringWidth,
+                        resume.frame.width * 0.85,
+                        "\(name): Saves focus ring width \(ringWidth) hugs label instead of spanning row (\(resume.frame.width))"
+                    )
+                }
+            }
+
+            // 2. Focus on first Options sub-row (Haptics) via Down -> Options, Space -> expand, Down -> Haptics.
+            do {
+                let app = launchPaused(orientation: orientation, menuKeys: "up,down,down,down,space,down")
+                defer { app.terminate() }
+
+                let menu = app.descendants(matching: .any)["playMenu"].firstMatch
+                let resume = app.buttons.labelled("Resume")
+                let haptics = app.switches["Haptics"].firstMatch
+                XCTAssertTrue(haptics.waitForExistence(timeout: 10),
+                              "\(name): Options did not expand via Space through GameControllerInput")
+                waitUntilStill(haptics)
+
+                let hapticsSpan = waitForAccentRing(
+                    rowFrame: { haptics.frame },
+                    cardFrame: { menu.frame },
+                    landscape: orientation.isLandscape,
+                    timeout: 6
+                )
+                attachScreen("behavior-focus-\(name)-options-row")
+                XCTAssertNotNil(hapticsSpan, "\(name): Options sub-row (Haptics) focus ring not visible")
+                if let span = hapticsSpan {
+                    let ringWidth = span.maxX - span.minX
+                    XCTAssertGreaterThanOrEqual(
+                        ringWidth,
+                        resume.frame.width * 0.85,
+                        "\(name): Haptics focus ring width \(ringWidth) does not span row (\(resume.frame.width))"
+                    )
+                }
+            }
+        }
+    }
+
+    @MainActor
+    private func waitForAccentRing(
+        rowFrame: () -> CGRect,
+        cardFrame: () -> CGRect,
+        landscape: Bool,
+        timeout: TimeInterval
+    ) -> (minX: CGFloat, maxX: CGFloat)? {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            let rf = rowFrame(), cf = cardFrame()
+            if !rf.isEmpty, !cf.isEmpty {
+                let shot = XCUIScreen.main.screenshot().image
+                if let span = Self.accentRingSpan(shot, rowFrame: rf, cardFrame: cf, landscape: landscape) {
+                    return span
+                }
+            }
+            Thread.sleep(forTimeInterval: 0.25)
+        }
+        return nil
+    }
+
+    /// Measures the horizontal extent (in points) of the magenta `RetroPlayTheme.accent` focus
+    /// ring around `rowFrame` within `cardFrame`. Returns nil if no ring pixels are drawn.
+    private static func accentRingSpan(
+        _ image: UIImage,
+        rowFrame: CGRect,
+        cardFrame: CGRect,
+        landscape: Bool
+    ) -> (minX: CGFloat, maxX: CGFloat)? {
+        guard let cg = image.cgImage else { return nil }
+        let scale = CGFloat(max(cg.width, cg.height)) / max(image.size.width, image.size.height)
+        let width = cg.width, height = cg.height
+        var data = [UInt8](repeating: 0, count: width * height * 4)
+        guard let ctx = CGContext(
+            data: &data, width: width, height: height,
+            bitsPerComponent: 8, bytesPerRow: width * 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return nil }
+        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: width, height: height))
+
+        let logicalW = landscape && width < height ? height : width
+        let logicalH = landscape && width < height ? width : height
+        func isAccent(_ x: Int, _ y: Int) -> Bool {
+            guard x >= 0, x < logicalW, y >= 0, y < logicalH else { return false }
+            let (px, py) = landscape && width < height ? (width - 1 - y, x) : (x, y)
+            let i = (py * width + px) * 4
+            let r = Int(data[i]), g = Int(data[i + 1]), b = Int(data[i + 2])
+            return r > 170 && g < 115 && b > 105 && (r - g) > 85
+        }
+
+        // Scan the top/bottom border bands of the ring (3..7 pt outside rowFrame vertically)
+        // so pink controls inside the row (like an ON UISwitch) don't masquerade as the ring.
+        let xStart = max(0, Int((cardFrame.minX + 4) * scale))
+        let xEnd = min(logicalW - 1, Int((cardFrame.maxX - 4) * scale))
+        let topBand = max(0, Int((rowFrame.minY - 7) * scale))...min(logicalH - 1, Int((rowFrame.minY - 1) * scale))
+        let bottomBand = max(0, Int((rowFrame.maxY + 1) * scale))...min(logicalH - 1, Int((rowFrame.maxY + 7) * scale))
+
+        var minX = Int.max
+        var maxX = Int.min
+        for band in [topBand, bottomBand] {
+            for y in band {
+                for x in xStart...xEnd where isAccent(x, y) {
+                    if x < minX { minX = x }
+                    if x > maxX { maxX = x }
+                }
+            }
+        }
+        guard minX < maxX else { return nil }
+        return (CGFloat(minX) / scale, CGFloat(maxX) / scale)
     }
 
     /// Rotating between portrait and landscape while the pause menu is open keeps it centred, clear of safe areas, unclipped, and responsive.

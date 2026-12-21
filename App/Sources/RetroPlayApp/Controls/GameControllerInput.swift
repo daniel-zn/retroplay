@@ -18,6 +18,10 @@ final class GameControllerInput {
 
     @ObservationIgnored var onState: ((PhysicalPadState) -> Void)?
     @ObservationIgnored var onMenu: (() -> Void)?
+    /// Routes menu-navigation keys (arrows, Return, Space) to `ControllerNavigator` while the
+    /// pause menu is active. Returning `true` on key-down consumes the press so it doesn't also
+    /// enter the in-game keyboard state.
+    @ObservationIgnored var onMenuKey: ((GCKeyCode, Bool) -> Bool)?
 
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
     @ObservationIgnored private var gamepadState = PhysicalPadState.neutral
@@ -157,15 +161,27 @@ final class GameControllerInput {
 
     private static let rightStickKeys: Set<GCKeyCode> = [.keyI, .keyJ, .keyK, .keyL]
 
-    private func handleKey(_ key: GCKeyCode, pressed: Bool) {
+    func handleKey(_ key: GCKeyCode, pressed: Bool) {
         if key == .escape {
             if pressed { onMenu?() }
             return
         }
+        let consumed = onMenuKey?(key, pressed) ?? false
+        if pressed, consumed {
+            return
+        }
         if Self.keyRoles[key] != nil {
-            if pressed { keyboardRoleKeys.insert(key) } else { keyboardRoleKeys.remove(key) }
+            if pressed {
+                guard keyboardRoleKeys.insert(key).inserted else { return }
+            } else {
+                guard keyboardRoleKeys.remove(key) != nil else { return }
+            }
         } else if Self.rightStickKeys.contains(key) {
-            if pressed { keyboardRight.insert(key) } else { keyboardRight.remove(key) }
+            if pressed {
+                guard keyboardRight.insert(key).inserted else { return }
+            } else {
+                guard keyboardRight.remove(key) != nil else { return }
+            }
         } else {
             return
         }
@@ -183,16 +199,30 @@ final class GameControllerInput {
         publish()
     }
 
+    /// Reads the live hardware pad (when connected) merged with the current keyboard state.
+    /// Called when the pause menu closes so held buttons are masked even if a poll timer beat
+    /// `valueChangedHandler`.
+    func currentSnapshot() -> PhysicalPadState {
+        let pads = GCController.controllers().filter { $0.extendedGamepad != nil }
+        let current = GCController.current.flatMap { $0.extendedGamepad != nil ? $0 : nil } ?? pads.first
+        let livePad = current?.extendedGamepad.map(Self.read) ?? gamepadState
+        return Self.merge(gamepad: livePad, keyboard: keyboardState)
+    }
+
     // MARK: Merge
 
-    private func publish() {
-        var merged = gamepadState
-        merged.roles.formUnion(keyboardState.roles)
+    private static func merge(gamepad: PhysicalPadState, keyboard: PhysicalPadState) -> PhysicalPadState {
+        var merged = gamepad
+        merged.roles.formUnion(keyboard.roles)
         func pick(_ a: Float, _ b: Float) -> Float { abs(a) >= abs(b) ? a : b }
-        merged.leftStickX = pick(gamepadState.leftStickX, keyboardState.leftStickX)
-        merged.leftStickY = pick(gamepadState.leftStickY, keyboardState.leftStickY)
-        merged.rightStickX = pick(gamepadState.rightStickX, keyboardState.rightStickX)
-        merged.rightStickY = pick(gamepadState.rightStickY, keyboardState.rightStickY)
-        onState?(merged)
+        merged.leftStickX = pick(gamepad.leftStickX, keyboard.leftStickX)
+        merged.leftStickY = pick(gamepad.leftStickY, keyboard.leftStickY)
+        merged.rightStickX = pick(gamepad.rightStickX, keyboard.rightStickX)
+        merged.rightStickY = pick(gamepad.rightStickY, keyboard.rightStickY)
+        return merged
+    }
+
+    private func publish() {
+        onState?(Self.merge(gamepad: gamepadState, keyboard: keyboardState))
     }
 }

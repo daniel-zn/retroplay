@@ -15,8 +15,6 @@ struct PlayMenuView: View {
     let busy: Bool
     /// Quit was chosen and the exit save is running: the menu is locked and says so.
     let leaving: Bool
-    /// False while a sheet or alert (Files picker, Replace Save?) is presented above the menu.
-    var acceptsExternalInput: Bool = true
     let hasController: Bool
     /// The connected controller, named under Options (not over the game).
     var controllerName: String? = nil
@@ -44,8 +42,6 @@ struct PlayMenuView: View {
     @State private var pendingReveal: MenuItem?
     /// The controller / keyboard cursor.
     @State private var focus: MenuItem?
-    /// Tracks whether keyboard navigation activated the cursor (so controller disconnect keeps it).
-    @State private var usedKeyboard = false
     @Environment(ControllerNavigator.self) private var navigator
     @Environment(\.verticalSizeClass) private var verticalSizeClass
 
@@ -125,14 +121,13 @@ struct PlayMenuView: View {
         // Past AX1 the menu no longer fits a phone-width card even stacked.
         .dynamicTypeSize(...DynamicTypeSize.accessibility1)
         .environment(\.colorScheme, .dark)
-        .background { keyboardShortcuts }
         .onAppear {
             if navigator.isConnected { focus = .resume }
         }
         .onChange(of: navigator.isConnected) { _, connected in
             if connected {
                 if focus == nil { focus = .resume }
-            } else if !usedKeyboard {
+            } else {
                 focus = nil
             }
         }
@@ -250,32 +245,29 @@ struct PlayMenuView: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     Toggle("Haptics", isOn: $haptics)
-                        .menuFocus(.haptics, current: focus, cornerRadius: 6)
+                        .menuFocus(.haptics, current: focus, cornerRadius: 10)
                     Toggle("Smooth Screen", isOn: $smoothScreen)
-                        .menuFocus(.smooth, current: focus, cornerRadius: 6)
+                        .menuFocus(.smooth, current: focus, cornerRadius: 10)
                     if let pspResolution {
                         resolutionPicker(pspResolution)
-                            .menuFocus(.resolution, current: focus, cornerRadius: 6)
+                            .menuFocus(.resolution, current: focus, cornerRadius: 10)
                     }
                     if hasController {
                         Toggle("Touch Controls with Controller", isOn: $touchWithController)
-                            .menuFocus(.touchWithController, current: focus, cornerRadius: 6)
+                            .menuFocus(.touchWithController, current: focus, cornerRadius: 10)
                     }
                     Toggle("Fill Screen in Landscape", isOn: $landscapeFill)
-                        .menuFocus(.fill, current: focus, cornerRadius: 6)
+                        .menuFocus(.fill, current: focus, cornerRadius: 10)
                 }
                 .padding(.top, 8)
-                // Inside the group: it clips its rows to its own bounds, and both UISwitch and the
-                // 5 pt controller/keyboard focus ring draw past the row frame.
-                .padding(.horizontal, 6)
+                .padding(.horizontal, 4)
                 .padding(.bottom, 6)
             } label: {
                 Label("Options", systemImage: "slider.horizontal.3")
                     .foregroundStyle(.white)
-                    .menuFocus(.options, current: focus, cornerRadius: 6)
             }
+            .disclosureGroupStyle(MenuDisclosureGroupStyle(focused: focus == .options, focusID: .options))
             .font(RetroPlayFont.headline)
-            .padding(.horizontal, 4)
 
             if leaving {
                 HStack(spacing: 8) {
@@ -326,21 +318,8 @@ extension View {
 }
 
 extension PlayMenuView {
-    /// Hardware keyboard navigation: arrows move focus (and adjust PSP resolution / switch
-    /// between Import and Reset), Return or Space activates. Escape is handled by
-    /// `GameControllerInput`.
-    private func handleKeyboard(_ command: ControllerNavCommand) {
-        guard acceptsExternalInput, !leaving, !confirmRestart else { return }
-        usedKeyboard = true
-        if command == .confirm, focus == nil {
-            activate(.resume)
-            return
-        }
-        handle(command)
-    }
-
     /// Up / down move the cursor, left / right move across side-by-side actions or step PSP
-    /// resolution, A does what a tap would, B resumes the game.
+    /// resolution, A / Return / Space activates, B resumes the game.
     private func handle(_ command: ControllerNavCommand) {
         guard !leaving else { return }
         let items = menuItems
@@ -505,44 +484,54 @@ extension PlayMenuView {
                 }
             }
             .padding(.top, 8)
-            // DisclosureGroup clips its expanded content to its own bounds; leave room for the
-            // 5 pt controller/keyboard focus ring on all edges.
-            .padding(.horizontal, 6)
+            .padding(.horizontal, 4)
             .padding(.bottom, 6)
         } label: {
             Label(PlaySavesMenuContent.title, systemImage: "tray.full")
                 .foregroundStyle(.white)
-                .menuFocus(.saves, current: focus, cornerRadius: 6)
         }
+        .disclosureGroupStyle(MenuDisclosureGroupStyle(focused: focus == .saves, focusID: .saves))
         .font(RetroPlayFont.headline)
-        .padding(.horizontal, 4)
     }
+}
 
-    /// Native SwiftUI keyboard shortcuts for moving focus and activating items in the pause
-    /// menu. Escape is owned by `GameControllerInput` so it toggles the menu once without
-    /// racing. Kept mounted for the lifetime of the menu so modal dismissals never drop
-    /// shortcut registration; `handleKeyboard` ignores input while a sheet/alert is active.
-    private var keyboardShortcuts: some View {
-        Group {
-            Button("") { handleKeyboard(.up) }
-                .keyboardShortcut(.upArrow, modifiers: [])
-            Button("") { handleKeyboard(.down) }
-                .keyboardShortcut(.downArrow, modifiers: [])
-            Button("") { handleKeyboard(.left) }
-                .keyboardShortcut(.leftArrow, modifiers: [])
-            Button("") { handleKeyboard(.right) }
-                .keyboardShortcut(.rightArrow, modifiers: [])
-            Button("") { handleKeyboard(.confirm) }
-                .keyboardShortcut(.return, modifiers: [])
-            Button("") { handleKeyboard(.confirm) }
-                .keyboardShortcut(.space, modifiers: [])
+/// Full-row disclosure header so the controller/keyboard focus ring spans the whole row
+/// (label + chevron), matching `Resume` and `Quit Game`.
+private struct MenuDisclosureGroupStyle: DisclosureGroupStyle {
+    let focused: Bool
+    let focusID: PlayMenuView.MenuItem
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func makeBody(configuration: Configuration) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Button {
+                withAnimation(reduceMotion ? .none : .easeOut(duration: 0.2)) {
+                    configuration.isExpanded.toggle()
+                }
+            } label: {
+                HStack(spacing: 8) {
+                    configuration.label
+                    Spacer(minLength: 8)
+                    Image(systemName: "chevron.right")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .rotationEffect(.degrees(configuration.isExpanded ? 90 : 0))
+                        .accessibilityHidden(true)
+                }
+                .padding(.horizontal, 4)
+                .padding(.vertical, 4)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityValue(configuration.isExpanded ? "Expanded" : "Collapsed")
+            .controllerFocusRing(focused, cornerRadius: 10)
+            .id(focusID)
+
+            if configuration.isExpanded {
+                configuration.content
+            }
         }
-        .buttonStyle(.plain)
-        .labelsHidden()
-        .frame(width: 1, height: 1)
-        .opacity(0)
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
     }
 }
 
