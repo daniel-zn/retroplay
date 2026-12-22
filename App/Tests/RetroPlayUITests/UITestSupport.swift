@@ -10,6 +10,13 @@ extension XCUIApplication {
     func launchRetroPlay() {
         launchEnvironment["DYLD_FRAMEWORK_PATH"] = ""
         launchEnvironment["DYLD_LIBRARY_PATH"] = ""
+        // The iOS Simulator exposes a built-in MFi gamepad in GCController.controllers() even
+        // when no controller is attached. Suppress it by default so touch/keyboard UI tests
+        // exercise the touch-only path; controller tests opt in with -RetroPlayTestVirtualController.
+        if !launchArguments.contains("-RetroPlayTestVirtualController")
+            && !launchArguments.contains("-RetroPlayTestNoController") {
+            launchArguments += ["-RetroPlayTestNoController", "YES"]
+        }
         launch()
     }
 }

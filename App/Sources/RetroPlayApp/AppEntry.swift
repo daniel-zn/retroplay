@@ -31,6 +31,7 @@ public struct RetroPlayRootView: View {
     /// The imports' popover is on screen: their button stays until it has gone (removing a
     /// popover's anchor while it's up or closing leaves it stranded over a dead bar).
     @State private var importStatusOnScreen = false
+    @State private var showsImportStatus = false
     @State private var importTime: ImportBackgroundTime?
     @State private var playGame: LibraryGame?
     @State private var navigator = ControllerNavigator()
@@ -68,6 +69,9 @@ public struct RetroPlayRootView: View {
     @State private var libraryPageHold = LibraryRestPageHold()
     /// Observed compact-height search drawer height, mirrored into state when it changes.
     @State private var compactSearchDrawerHeight: CGFloat = 0
+    #if DEBUG
+    @State private var didTriggerTestLongAlert = false
+    #endif
 
     public init() {
         #if DEBUG
@@ -151,20 +155,33 @@ public struct RetroPlayRootView: View {
         return LibrarySort.name.sorted(matches, lastPlayed: lastPlayed)
     }
 
-    public var body: some View {
+    private var libraryShell: some View {
         libraryNavigation
         #if DEBUG
         .overlay(alignment: .topLeading) {
             if UserDefaults.standard.bool(forKey: "RetroPlaySmokeAccessibilityProbe") { AccessibilityProbeOverlay() }
+            if UserDefaults.standard.bool(forKey: "RetroPlayTestVirtualController") { VirtualControllerProbeOverlay() }
         }
         #endif
         .environment(\.font, RetroPlayFont.body)
         .retroPlayTypography()
-        .environment(navigator)
-        .task { navigator.start() }
-        .onChange(of: !isSearching && !showSettings && !showImporter, initial: true) { _, front in
-            navigator.libraryVisible = front
+        .controllerScope(.library, context: .library, active: true)
+        .controllerDismissScope(.search, active: isSearching) {
+            searchQuery = ""
+            searchFocused = false
+            isSearchPresented = false
         }
+        .controllerDismissScope(.sheet, active: showSettings || saveImport != nil) {
+            if saveImport != nil {
+                if saveImports.phase != .committing { saveImport = nil }
+            } else if showSettings {
+                showSettings = false
+            }
+        }
+        .controllerDismissScope(.popover, active: importStatusOnScreen) {
+            showsImportStatus = false
+        }
+        .controllerScope(.systemModal, context: nil, active: showImporter)
         // Command-F (the app's Search Library command) while the library is in front.
         .focusedSceneValue(\.retroPlaySearchLibrary,
                            isGameOpen || showSettings ? nil : RetroPlaySearchAction { activateSearch() })
@@ -179,12 +196,17 @@ public struct RetroPlayRootView: View {
                 systemTab = tabs[(current + step + tabs.count) % tabs.count]
             }
         }
+    }
+
+    public var body: some View {
+        libraryShell
         .tint(RetroPlayTheme.accent)
         // Set on the window, not via preferredColorScheme, so an open Settings sheet
         // follows the Appearance picker live (and "System" really clears the override).
         .onAppear { appearance.applyToWindows() }
         .onChange(of: appearance) { appearance.applyToWindows() }
         .onAppear {
+            navigator.start()
             if importTime == nil { importTime = ImportBackgroundTime(store) }
             refreshActivity()
             RetroPlayNavigationBarChrome.apply(colorScheme: colorScheme)
@@ -251,9 +273,28 @@ public struct RetroPlayRootView: View {
                     saveImport = SaveImportSession(id: id, batch: .smokeSample)
                 }
             }
+            // `-RetroPlayTestDeferredImportNotice YES`: raises a root alert on launch (even while
+            // a sheet is open) to verify it waits until the modal closes instead of hiding behind it.
+            if UserDefaults.standard.bool(forKey: "RetroPlayTestDeferredImportNotice") {
+                alert = .importNotice("Import finished while Settings was open.")
+            }
             smokeAutoplay()
             #endif
         }
+        #if DEBUG
+        .onChange(of: navigator.isConnected, initial: true) { _, connected in
+            // `-RetroPlayTestLongAlert YES`: present a multi-paragraph import notice once the
+            // controller connects, to verify scrolling and visible buttons at large Dynamic Type.
+            guard connected, !didTriggerTestLongAlert,
+                  UserDefaults.standard.bool(forKey: "RetroPlayTestLongAlert") else { return }
+            didTriggerTestLongAlert = true
+            alert = .importNotice([
+                "These could not be imported: Golden Sun (USA).gba, Super Mario 64 (USA).z64, Final Fantasy VII (Disc 1).chd, Patapon (USA).iso, Chrono Trigger (USA).sfc, and 4 more. Make sure they are downloaded and readable, then try again.",
+                "These are already in your library, so they were not copied again: Legend of Zelda, Sonic the Hedgehog 3, Breakout, and 3 more.",
+                "These were skipped because they aren't games RetroPlay plays, or pictures named like one: readme.txt, saves.zip, and manual.pdf.",
+            ].joined(separator: "\n\n"))
+        }
+        #endif
         .onChange(of: colorScheme) { _, scheme in
             RetroPlayNavigationBarChrome.apply(colorScheme: scheme)
         }
@@ -274,6 +315,12 @@ public struct RetroPlayRootView: View {
                 refreshActivity()
                 showPendingImportResults()
             }
+        }
+        .onChange(of: rootAlertBlockedByModal) { _, blocked in
+            if !blocked { showPendingImportResults() }
+        }
+        .onChange(of: alert == nil) { _, cleared in
+            if cleared { showPendingImportResults() }
         }
         .onChange(of: store.games) { old, new in
             if old.isEmpty != new.isEmpty {
@@ -364,7 +411,8 @@ public struct RetroPlayRootView: View {
             // No Done button: swipe down closes it, like the other sheets.
             .presentationDragIndicator(.visible)
         }
-        .modifier(LibraryAlertPresenter(alert: $alert, buttons: alertButtons))
+        .modifier(LibraryAlertPresenter(alert: presentedAlert, actions: alertActions))
+        .environment(navigator)
     }
 
     private var libraryNavigation: some View {
@@ -518,7 +566,11 @@ public struct RetroPlayRootView: View {
                 let counts = tabCounts
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     if showsImports {
-                        LibraryImportsButton(imports: store.imports, statusOnScreen: $importStatusOnScreen)
+                        LibraryImportsButton(
+                            imports: store.imports,
+                            statusOnScreen: $importStatusOnScreen,
+                            showsStatus: $showsImportStatus
+                        )
                     }
                     LibraryImportMenu(
                         onImportGames: { openImporter(.games) },
@@ -740,14 +792,15 @@ public struct RetroPlayRootView: View {
         if let followUp { Task { alert = followUp } }
     }
 
-    @ViewBuilder
-    private func alertButtons(_ alert: LibraryAlert) -> some View {
+    private func alertActions(_ alert: LibraryAlert) -> [ControllerAlertAction] {
         switch alert {
         case .missingGame(let game), .confirmDelete(let game):
-            Button(alert.isMissingGame ? "OK" : "Cancel", role: .cancel) {}
-            Button("Delete", role: .destructive) { deleteGame(game) }
+            [
+                ControllerAlertAction(alert.isMissingGame ? "OK" : "Cancel", role: .cancel),
+                ControllerAlertAction("Delete", role: .destructive) { deleteGame(game) },
+            ]
         default:
-            Button("OK", role: .cancel) {}
+            [ControllerAlertAction("OK", role: .cancel)]
         }
     }
 
@@ -797,6 +850,23 @@ public struct RetroPlayRootView: View {
     }
 
     private var isGameOpen: Bool { playGame != nil }
+
+    /// A game or modal covers the root library: a root alert (native `.alert` or controller card)
+    /// would be dropped or hidden underneath, so defer presentation until the library is visible.
+    private var rootAlertBlockedByModal: Bool {
+        isGameOpen || showSettings || importAfterSettingsDismiss || saveImport != nil || importStatusOnScreen || showImporter
+    }
+
+    private var presentedAlert: Binding<LibraryAlert?> {
+        Binding(
+            get: { rootAlertBlockedByModal ? nil : alert },
+            set: { newValue in
+                if newValue != nil || !rootAlertBlockedByModal {
+                    alert = newValue
+                }
+            }
+        )
+    }
 
     private func openImporter(_ kind: ImportKind) {
         // One import at a time: a second pick can't start while saves are found or written.
@@ -965,10 +1035,10 @@ public struct RetroPlayRootView: View {
         return names.prefix(limit).joined(separator: ", ") + ", and \(names.count - limit) more"
     }
 
-    /// The alert would cover a running game and block its controls, so a result that comes in
-    /// mid-game waits until the player is back in the library.
+    /// The alert would cover a running game or sit unseen under a modal, so a result that comes in
+    /// while another layer is up waits until the library is back in front.
     private func presentImportResult(_ result: ImportResultAlert) {
-        if playGame != nil {
+        if rootAlertBlockedByModal {
             pendingImportResults.append(result)
         } else {
             show(result)
@@ -976,10 +1046,10 @@ public struct RetroPlayRootView: View {
     }
 
     private func showPendingImportResults() {
-        guard playGame == nil, !pendingImportResults.isEmpty else { return }
+        guard !rootAlertBlockedByModal, alert == nil, !pendingImportResults.isEmpty else { return }
         let results = pendingImportResults
         pendingImportResults = []
-        // Several imports may have finished during one game: show them in one alert.
+        // Several imports may have finished while away: show them in one alert.
         let message = results.map(\.message).joined(separator: "\n\n")
         show(results.allSatisfy(\.isError) ? .error(message) : .notice(message))
     }
@@ -993,17 +1063,16 @@ public struct RetroPlayRootView: View {
 }
 
 /// The library's alert, in its own modifier so the library's long body type-checks in time.
-private struct LibraryAlertPresenter<Buttons: View>: ViewModifier {
+private struct LibraryAlertPresenter: ViewModifier {
     @Binding var alert: LibraryAlert?
-    let buttons: (LibraryAlert) -> Buttons
+    let actions: (LibraryAlert) -> [ControllerAlertAction]
 
     func body(content: Content) -> some View {
-        content.alert(
-            alert?.title ?? "",
-            isPresented: Binding(get: { alert != nil }, set: { if !$0 { alert = nil } }),
-            presenting: alert,
-            actions: buttons,
-            message: { (alert: LibraryAlert) in Text(alert.message) }
+        content.controllerAlert(
+            { $0.title },
+            presenting: $alert,
+            actions: actions,
+            message: { $0.message }
         )
     }
 }

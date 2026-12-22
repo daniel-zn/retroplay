@@ -101,7 +101,18 @@ public struct PlayView: View {
             paths: SavePaths(),
             libraryGames: { libraryGames },
             makeCore: { NativeEmulatorCore(systemID: game.systemID) },
-            validateROM: { try PSPROMOwnership.validate(romURL: romURL, game: game) },
+            validateROM: {
+                #if DEBUG
+                if UserDefaults.standard.bool(forKey: "RetroPlayTestPlayBootFail") {
+                    throw NSError(
+                        domain: "RetroPlayTest",
+                        code: 1,
+                        userInfo: [NSLocalizedDescriptionKey: "Simulated ROM load failure for controller testing."]
+                    )
+                }
+                #endif
+                try PSPROMOwnership.validate(romURL: romURL, game: game)
+            },
             isAppActive: { UIApplication.shared.applicationState == .active },
             inputState: { input.state },
             routeInput: { core in
@@ -226,12 +237,36 @@ public struct PlayView: View {
             session.onDismiss = { dismiss() }
             startControllers()
             session.refreshSaveEntries()
+            #if DEBUG
+            if UserDefaults.standard.bool(forKey: "RetroPlayTestPlayStallLoad") {
+                while !Task.isCancelled && !session.didLeave {
+                    try? await Task.sleep(for: .milliseconds(50))
+                }
+                return
+            }
+            #endif
             await session.boot()
         }
-        .onAppear { navigator.playing = true }
+        .controllerScope(.game, context: nil, active: true)
+        .controllerScope(.playOverlay, context: .playStatus, active: session.phase != .running)
+        .controllerScope(.playOverlay, context: .pauseMenu, active: session.menuOpen && session.phase == .running)
+        .controllerScope(.systemModal, context: nil, active: showSaveImporter)
+        .onChange(of: navigator.event) { _, event in
+            guard let event, event.context == .playStatus else { return }
+            switch session.phase {
+            case .loading:
+                if event.command == .back, !session.didLeave {
+                    Task { await session.leave(autoSave: false) }
+                }
+            case .failed:
+                if event.command == .confirm || event.command == .back {
+                    dismiss()
+                }
+            case .running:
+                break
+            }
+        }
         .onDisappear {
-            navigator.playing = false
-            navigator.pauseMenuOpen = false
             casting.endGame()
             Task { await session.leave(autoSave: true) }
         }
@@ -245,26 +280,61 @@ public struct PlayView: View {
         ) { result in
             session.handleSaveImportSelection(result)
         }
-        // Only the buttons dismiss these; each action owns its cleanup, so the
-        // setters stay no-ops (a cancel here would end file access before Replace).
-        .alert("Replace Save?", isPresented: Binding(get: { session.pendingImport != nil }, set: { _ in }),
-               presenting: session.pendingImport) { pending in
-            Button("Cancel", role: .cancel) { session.cancelPendingImport() }
-            Button("Replace", role: .destructive) {
-                session.pendingImport = nil
-                session.commitSaveImport(pending, overwrite: true)
-            }
-        } message: {
-            Text("Replace the existing save \($0.plan.destinationURL.lastPathComponent) with \($0.plan.sourceDescription)?")
-        }
-        .alert("Import Save", isPresented: Binding(get: { session.saveImportMessage != nil }, set: { _ in }),
-               presenting: session.saveImportMessage) { _ in
-            Button("OK", role: .cancel) { session.saveImportMessage = nil }
-        } message: { Text($0) }
-        .alert("Play", isPresented: Binding(get: { session.alertMessage != nil }, set: { _ in }),
-               presenting: session.alertMessage) { _ in
-            Button("OK", role: .cancel) { session.alertMessage = nil }
-        } message: { Text($0) }
+        .controllerAlert(
+            "Reset Game?",
+            isPresented: Binding(
+                get: { !showSaveImporter && confirmRestart },
+                set: { newValue in
+                    if newValue || !showSaveImporter { confirmRestart = newValue }
+                }
+            ),
+            actions: {
+                [
+                    ControllerAlertAction("Cancel", role: .cancel),
+                    ControllerAlertAction("Reset", role: .destructive) {
+                        session.submitLoadCommand(.restartFromScratch)
+                    },
+                ]
+            },
+            message: "Every save state for this game is deleted and it starts over. In-game saves are kept."
+        )
+        // Only the buttons dismiss these; each action owns its cleanup, so autoDismiss is off
+        // (a cancel here would end file access before Replace).
+        .controllerAlert(
+            { _ in "Replace Save?" },
+            presenting: Binding(get: { showSaveImporter ? nil : session.pendingImport }, set: { _ in }),
+            actions: { pending in
+                [
+                    ControllerAlertAction("Cancel", role: .cancel) { session.cancelPendingImport() },
+                    ControllerAlertAction("Replace", role: .destructive) {
+                        session.pendingImport = nil
+                        session.commitSaveImport(pending, overwrite: true)
+                    },
+                ]
+            },
+            message: {
+                "Replace the existing save \($0.plan.destinationURL.lastPathComponent) with \($0.plan.sourceDescription)?"
+            },
+            autoDismiss: false
+        )
+        .controllerAlert(
+            { _ in "Import Save" },
+            presenting: Binding(get: { showSaveImporter ? nil : session.saveImportMessage }, set: { _ in }),
+            actions: { _ in
+                [ControllerAlertAction("OK", role: .cancel) { session.saveImportMessage = nil }]
+            },
+            message: { $0 },
+            autoDismiss: false
+        )
+        .controllerAlert(
+            { _ in "Play" },
+            presenting: Binding(get: { showSaveImporter ? nil : session.alertMessage }, set: { _ in }),
+            actions: { _ in
+                [ControllerAlertAction("OK", role: .cancel) { session.alertMessage = nil }]
+            },
+            message: { $0 },
+            autoDismiss: false
+        )
         .onChange(of: scenePhase) { _, newPhase in
             switch newPhase {
             case .active: session.scenePhaseChanged(.active)
@@ -275,10 +345,6 @@ public struct PlayView: View {
         }
         .onChange(of: session.menuOpen) { _, open in
             if !open { confirmRestart = false }
-        }
-        // Controller navigation pauses while a file picker or alert sits above the menu.
-        .onChange(of: menuAcceptsControllerInput, initial: true) { _, accepts in
-            navigator.pauseMenuOpen = accepts
         }
         // The toast shows for a moment and is read out.
         .task(id: session.toast?.id) {
@@ -750,6 +816,7 @@ public struct PlayView: View {
                     .buttonStyle(.glassProminent)
                     .controlSize(.large)
                     .buttonBorderShape(.capsule)
+                    .controllerFocusRing(navigator.isConnected && navigator.context == .playStatus, in: Capsule())
             }
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: 420)
@@ -769,13 +836,6 @@ public struct PlayView: View {
     }
 
     // MARK: - Menu
-
-    private var menuAcceptsControllerInput: Bool {
-        session.menuOpen && !showSaveImporter && !confirmRestart
-            && session.pendingImport == nil
-            && session.saveImportMessage == nil
-            && session.alertMessage == nil
-    }
 
     private var menuOverlay: some View {
         ZStack {
@@ -823,8 +883,12 @@ public struct PlayView: View {
         controllers.onState = { [session] pad in
             session.applyPhysicalInput(pad)
         }
-        controllers.onMenu = {
-            guard !session.menuOpen || menuAcceptsControllerInput else { return }
+        controllers.onMenu = { [navigator, session] in
+            if session.menuOpen {
+                guard navigator.context == .pauseMenu else { return }
+            } else {
+                guard navigator.context == nil else { return }
+            }
             session.toggleMenuFromController()
         }
         controllers.onMenuKey = { [navigator] key, pressed in

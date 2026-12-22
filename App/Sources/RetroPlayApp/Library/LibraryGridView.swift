@@ -69,7 +69,7 @@ struct LibraryGridView<Header: View>: View {
                                 lastPlayed: lastPlayed[game.id]
                             )
                             .opacity(isMissing ? 0.45 : 1)
-                            .controllerFocusRing(focusedIndex == index, cornerRadius: 8)
+                            .controllerFocusRing(navigator.context == .library && focusedIndex == index, cornerRadius: 8)
                             .overlay(alignment: .topTrailing) {
                                 if isMissing {
                                     Image(systemName: "exclamationmark.triangle.fill")

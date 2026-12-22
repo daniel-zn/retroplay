@@ -64,6 +64,8 @@ final class LibraryLongPressUITests: XCTestCase {
         delete.tap()
         let alert = app.alerts["Delete Game?"]
         let shown = alert.waitForExistence(timeout: 5)
+        XCTAssertFalse(app.descendants(matching: .any)["controllerAlert"].exists,
+                       "Touch-only delete should present the native system alert, not the controller card")
         attachScreen("alert-delete-game")
         // Cancel, whichever way it's drawn, so the game stays.
         let cancel = shown ? alert.buttons["Cancel"] : app.buttons.labelled("Cancel")

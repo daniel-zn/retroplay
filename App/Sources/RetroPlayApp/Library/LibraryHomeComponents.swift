@@ -174,7 +174,7 @@ struct LibraryImportsButton: View {
     /// Its status is on screen, from showing until it has wholly gone: the button (the
     /// popover's anchor) stays until then.
     @Binding var statusOnScreen: Bool
-    @State private var showsStatus = false
+    @Binding var showsStatus: Bool
 
     var body: some View {
         Button { showsStatus = true } label: {

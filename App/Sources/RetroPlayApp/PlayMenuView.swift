@@ -25,8 +25,7 @@ struct PlayMenuView: View {
     @Binding var landscapeFill: Bool
     /// PSP only: internal resolution (`PSPRenderResolution` raw value).
     var pspResolution: Binding<Int>? = nil
-    /// Owned by `PlayView` so the Reset confirmation alert pauses controller/keyboard menu input
-    /// through the same `menuAcceptsControllerInput` gate as other modal sheets and alerts.
+    /// Owned by `PlayView` so closing the menu externally also dismisses the Reset alert.
     @Binding var confirmRestart: Bool
 
     let onResume: () -> Void
@@ -50,6 +49,12 @@ struct PlayMenuView: View {
     /// Landscape on phones: tighter vertical rhythm and a wider card so top-level actions
     /// fit without scrolling even at large Dynamic Type.
     private var isCompactHeight: Bool { verticalSizeClass == .compact }
+
+    /// Hide the pause menu's ring while an alert or system picker sits above it so only the
+    /// active layer shows focus.
+    private var displayedFocus: MenuItem? {
+        navigator.context == .pauseMenu ? focus : nil
+    }
 
     /// Everything the controller/keyboard cursor can land on, top to bottom.
     fileprivate enum MenuItem: Hashable {
@@ -153,12 +158,6 @@ struct PlayMenuView: View {
             guard let event, event.context == .pauseMenu else { return }
             handle(event.command)
         }
-        .alert("Reset Game?", isPresented: $confirmRestart) {
-            Button("Cancel", role: .cancel) {}
-            Button("Reset", role: .destructive) { onLoadCommand(.restartFromScratch) }
-        } message: {
-            Text("Every save state for this game is deleted and it starts over. In-game saves are kept.")
-        }
     }
 
     /// Height/width of the circular quick actions (Save State, Quick Load, AirPlay).
@@ -195,7 +194,7 @@ struct PlayMenuView: View {
             .buttonStyle(.glassProminent)
             .buttonBorderShape(.capsule)
             .controlSize(isCompactHeight ? .regular : .large)
-            .menuFocus(.resume, current: focus, in: Capsule())
+            .menuFocus(.resume, current: displayedFocus, in: Capsule())
 
             // Quick actions: matching circular glass controls with short visual captions
             // (captions are hidden from VoiceOver since each button carries its own label).
@@ -208,7 +207,7 @@ struct PlayMenuView: View {
                     isCompactHeight: isCompactHeight,
                     size: quickActionSize,
                     focusItem: .save,
-                    currentFocus: focus,
+                    currentFocus: displayedFocus,
                     action: onSave
                 )
 
@@ -220,7 +219,7 @@ struct PlayMenuView: View {
                     isCompactHeight: isCompactHeight,
                     size: quickActionSize,
                     focusItem: .quickLoad,
-                    currentFocus: focus,
+                    currentFocus: displayedFocus,
                     action: { onLoadCommand(.quickLoad) }
                 )
 
@@ -251,19 +250,19 @@ struct PlayMenuView: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     Toggle("Haptics", isOn: $haptics)
-                        .menuFocus(.haptics, current: focus, cornerRadius: 10)
+                        .menuFocus(.haptics, current: displayedFocus, cornerRadius: 10)
                     Toggle("Smooth Screen", isOn: $smoothScreen)
-                        .menuFocus(.smooth, current: focus, cornerRadius: 10)
+                        .menuFocus(.smooth, current: displayedFocus, cornerRadius: 10)
                     if let pspResolution {
                         resolutionPicker(pspResolution)
-                            .menuFocus(.resolution, current: focus, cornerRadius: 10)
+                            .menuFocus(.resolution, current: displayedFocus, cornerRadius: 10)
                     }
                     if hasController {
                         Toggle("Touch Controls with Controller", isOn: $touchWithController)
-                            .menuFocus(.touchWithController, current: focus, cornerRadius: 10)
+                            .menuFocus(.touchWithController, current: displayedFocus, cornerRadius: 10)
                     }
                     Toggle("Fill Screen in Landscape", isOn: $landscapeFill)
-                        .menuFocus(.fill, current: focus, cornerRadius: 10)
+                        .menuFocus(.fill, current: displayedFocus, cornerRadius: 10)
                 }
                 .padding(.top, 8)
                 .padding(.horizontal, 4)
@@ -272,7 +271,7 @@ struct PlayMenuView: View {
                 Label("Options", systemImage: "slider.horizontal.3")
                     .foregroundStyle(.white)
             }
-            .disclosureGroupStyle(MenuDisclosureGroupStyle(focused: focus == .options, focusID: .options))
+            .disclosureGroupStyle(MenuDisclosureGroupStyle(focused: displayedFocus == .options, focusID: .options))
             .font(RetroPlayFont.headline)
 
             if leaving {
@@ -296,7 +295,7 @@ struct PlayMenuView: View {
                 .buttonBorderShape(.roundedRectangle(radius: 14))
                 .tint(.red)
                 .disabled(busy)
-                .menuFocus(.quit, current: focus)
+                .menuFocus(.quit, current: displayedFocus)
             }
         }
         .disabled(leaving)
@@ -458,7 +457,7 @@ extension PlayMenuView {
                         .buttonBorderShape(.roundedRectangle(radius: 12))
                         .tint(.white)
                         .disabled(!supportsSaveState || busy)
-                        .menuFocus(.saveEntry(index), current: focus, cornerRadius: 12)
+                        .menuFocus(.saveEntry(index), current: displayedFocus, cornerRadius: 12)
                     }
                 }
 
@@ -475,7 +474,7 @@ extension PlayMenuView {
                     .tint(.white)
                     .disabled(busy)
                     .accessibilityLabel(PlaySavesMenuContent.importTitle)
-                    .menuFocus(.importSave, current: focus)
+                    .menuFocus(.importSave, current: displayedFocus)
                     Button(role: .destructive) {
                         confirmRestart = true
                     } label: {
@@ -491,7 +490,7 @@ extension PlayMenuView {
                     .tint(.red)
                     .disabled(busy)
                     .accessibilityHint("Deletes all save states and starts the game over")
-                    .menuFocus(.reset, current: focus)
+                    .menuFocus(.reset, current: displayedFocus)
                 }
             }
             .padding(.top, 8)
@@ -501,7 +500,7 @@ extension PlayMenuView {
             Label(PlaySavesMenuContent.title, systemImage: "tray.full")
                 .foregroundStyle(.white)
         }
-        .disclosureGroupStyle(MenuDisclosureGroupStyle(focused: focus == .saves, focusID: .saves))
+        .disclosureGroupStyle(MenuDisclosureGroupStyle(focused: displayedFocus == .saves, focusID: .saves))
         .font(RetroPlayFont.headline)
     }
 }

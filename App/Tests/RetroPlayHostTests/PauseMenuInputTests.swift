@@ -5,16 +5,19 @@ import XCTest
 @testable import RetroPlayCore
 
 /// Verifies the single keyboard input path (`GameControllerInput` -> `ControllerNavigator`):
-/// arrows, Return, Space, Escape, hold-to-repeat, modal gating via `pauseMenuOpen`, and
+/// arrows, Return, Space, Escape, hold-to-repeat, modal gating via the scope stack, and
 /// zero held-key leak into the resumed game.
 @MainActor
 final class PauseMenuInputTests: XCTestCase {
     /// When the pause menu is active, `GameControllerInput` routes arrows and Return/Space
     /// through `ControllerNavigator` without leaking roles or stick values into the game,
-    /// supports hold-to-repeat, and respects modal gating via `pauseMenuOpen`.
+    /// supports hold-to-repeat, and respects modal gating via the scope stack.
     func testKeyboardNavRoutesThroughControllerNavigatorWithRepeatAndModalGating() {
         let navigator = ControllerNavigator()
         let controllers = GameControllerInput()
+        let gameScope = UUID()
+        let pauseScope = UUID()
+        let pickerScope = UUID()
         var states: [PhysicalPadState] = []
         var menuToggles = 0
 
@@ -24,8 +27,8 @@ final class PauseMenuInputTests: XCTestCase {
             navigator.handleKey(key, pressed: pressed, now: 100)
         }
 
-        navigator.playing = true
-        navigator.pauseMenuOpen = true
+        navigator.setScope(id: gameScope, priority: .game, context: nil, active: true)
+        navigator.setScope(id: pauseScope, priority: .playOverlay, context: .pauseMenu, active: true)
         XCTAssertEqual(navigator.context, .pauseMenu)
 
         // Arrows map to up/down/left/right and never leak into in-game state.
@@ -75,15 +78,17 @@ final class PauseMenuInputTests: XCTestCase {
         controllers.handleKey(.escape, pressed: false)
         XCTAssertEqual(menuToggles, 1)
 
-        // Modal gating: when a sheet/alert clears pauseMenuOpen, keys do not drive the menu.
+        // Modal gating: when a system picker sits above the pause menu, keys do not drive the menu.
         let gatedID = navigator.event?.id ?? 0
-        navigator.pauseMenuOpen = false
+        navigator.setScope(id: pickerScope, priority: .systemModal, context: nil, active: true)
         XCTAssertNil(navigator.context)
         controllers.handleKey(.downArrow, pressed: true)
         controllers.handleKey(.returnOrEnter, pressed: true)
-        XCTAssertEqual(navigator.event?.id ?? 0, gatedID, "Keys must not drive menu while pauseMenuOpen is false")
+        XCTAssertEqual(navigator.event?.id ?? 0, gatedID, "Keys must not drive menu while systemModal is active")
         controllers.handleKey(.downArrow, pressed: false)
         controllers.handleKey(.returnOrEnter, pressed: false)
+        navigator.removeScope(id: pickerScope)
+        XCTAssertEqual(navigator.context, .pauseMenu)
     }
 
     /// Pressing Return on Resume closes the pause menu without leaking Start into the resumed
@@ -91,6 +96,8 @@ final class PauseMenuInputTests: XCTestCase {
     func testReturnOnResumeNeverLeaksStartIntoResumedGame() {
         let navigator = ControllerNavigator()
         let controllers = GameControllerInput()
+        let gameScope = UUID()
+        let pauseScope = UUID()
         var gate = MenuInputGate()
         let input = PadInputModel(system: .nes)
         var coreInputs: [EmulatorInputState] = []
@@ -104,15 +111,15 @@ final class PauseMenuInputTests: XCTestCase {
         }
 
         // Case 1: Menu open, user presses Return on Resume (still held after menu closes).
-        navigator.playing = true
-        navigator.pauseMenuOpen = true
+        navigator.setScope(id: gameScope, priority: .game, context: nil, active: true)
+        navigator.setScope(id: pauseScope, priority: .playOverlay, context: .pauseMenu, active: true)
         input.applyPhysical(gate.setMenuOpen(true))
         coreInputs.removeAll()
 
         controllers.handleKey(.returnOrEnter, pressed: true)
         XCTAssertEqual(navigator.event?.command, .confirm)
         // Resume runs while Return is still held down.
-        navigator.pauseMenuOpen = false
+        navigator.removeScope(id: pauseScope)
         _ = gate.filter(controllers.currentSnapshot())
         input.applyPhysical(gate.setMenuOpen(false))
         XCTAssertEqual(input.state.buttons, 0, "Return confirming Resume must not leave Start held in game")
@@ -124,11 +131,11 @@ final class PauseMenuInputTests: XCTestCase {
         XCTAssertEqual(input.state.buttons, RetroPadInput.start.rawValue)
 
         // Case 2: Return was ALREADY held in-game when the menu opened, and stays held on close.
-        navigator.pauseMenuOpen = true
+        navigator.setScope(id: pauseScope, priority: .playOverlay, context: .pauseMenu, active: true)
         input.applyPhysical(gate.setMenuOpen(true))
         XCTAssertEqual(input.state.buttons, 0)
 
-        navigator.pauseMenuOpen = false
+        navigator.removeScope(id: pauseScope)
         _ = gate.filter(controllers.currentSnapshot())
         input.applyPhysical(gate.setMenuOpen(false))
         XCTAssertEqual(input.state.buttons, 0, "Pre-held Return must stay masked on menu close until released")
@@ -143,6 +150,8 @@ final class PauseMenuInputTests: XCTestCase {
     func testKeyboardDisconnectAndStopClearHeldMenuKeys() {
         let navigator = ControllerNavigator()
         let controllers = GameControllerInput()
+        let gameScope = UUID()
+        let pauseScope = UUID()
         controllers.onMenuKey = { key, pressed in
             navigator.handleKey(key, pressed: pressed, now: 200)
         }
@@ -150,8 +159,8 @@ final class PauseMenuInputTests: XCTestCase {
             navigator.clearHeldKeys()
         }
 
-        navigator.playing = true
-        navigator.pauseMenuOpen = true
+        navigator.setScope(id: gameScope, priority: .game, context: nil, active: true)
+        navigator.setScope(id: pauseScope, priority: .playOverlay, context: .pauseMenu, active: true)
 
         // 1. GameControllerInput.stop() notifies ControllerNavigator to clear held arrow & confirm.
         controllers.handleKey(.downArrow, pressed: true)
@@ -166,8 +175,9 @@ final class PauseMenuInputTests: XCTestCase {
         XCTAssertEqual(navigator.event?.command, .confirm)
         controllers.handleKey(.returnOrEnter, pressed: false)
 
-        // 2. GCKeyboardDidDisconnect clears ControllerNavigator held keys even without stop().
-        navigator.start()
+        // 2. GCKeyboardDidDisconnect clears ControllerNavigator held keys via GameControllerInput.onKeyboardReset.
+        controllers.start()
+        defer { controllers.stop() }
         controllers.handleKey(.downArrow, pressed: true)
         controllers.handleKey(.returnOrEnter, pressed: true)
         let beforeDisconnectID = navigator.event?.id ?? 0

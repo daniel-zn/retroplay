@@ -14,41 +14,72 @@ enum ControllerNavCommand: Equatable {
     case previousPage, nextPage
 }
 
-/// Which screen controller moves go to.
-enum ControllerNavContext: Equatable {
+/// Which screen or modal layer currently owns controller navigation.
+enum ControllerNavContext: Equatable, Hashable {
     case library
     case pauseMenu
+    case playStatus
+    case modal
+    case alert
 }
 
-/// Drives the library and the pause menu from a game controller. It polls the current
-/// controller (60 times a second, only while one is connected) instead of installing handlers,
-/// so the in-game input (`GameControllerInput`) keeps its own. Nothing is sent while a game is
-/// running with its menu closed.
+/// Stacking priority for controller navigation scopes. Higher priority wins; within the same
+/// priority, the most recently pushed scope wins (for example a pushed screen in a sheet).
+enum ControllerNavScopePriority: Int, Comparable {
+    case library = 10
+    case search = 20
+    /// Active gameplay (`PlayView`): suppresses lower scopes (`context == nil`).
+    case game = 25
+    /// Overlays inside `PlayView` (pause menu, loading/failed status).
+    case playOverlay = 30
+    /// Presented sheets (`Settings`, `SaveImportSheet`) and their pushed sub-screens.
+    case sheet = 40
+    /// Popovers (`LibraryImportList`) and in-app controller action menus.
+    case popover = 50
+    /// System UI RetroPlay cannot drive (Files document picker): suppresses lower scopes (`context == nil`).
+    case systemModal = 60
+    /// Controller alert card driven by `ControllerAlertCoordinator`.
+    case alert = 70
+
+    static func < (lhs: Self, rhs: Self) -> Bool { lhs.rawValue < rhs.rawValue }
+}
+
+/// Drives the app's screens from a game controller (and hardware keyboard while in-game overlays
+/// are active). It polls the current controller (60 times a second, only while one is connected)
+/// instead of installing handlers, so the in-game input (`GameControllerInput`) keeps its own.
+/// Active scopes form a priority stack so alerts, sheets, popovers, system pickers, and gameplay
+/// never leak input to screens underneath.
 @MainActor
 @Observable
 final class ControllerNavigator {
     struct Event: Equatable {
         let command: ControllerNavCommand
         let context: ControllerNavContext
+        let scopeID: UUID
         let id: Int
+    }
+
+    private struct ScopeEntry: Equatable {
+        let id: UUID
+        let priority: ControllerNavScopePriority
+        let context: ControllerNavContext?
+        let order: Int
     }
 
     /// The newest move; screens react to it with `onChange`.
     private(set) var event: Event?
     /// A controller is connected: screens show where the cursor is.
     private(set) var isConnected = false
-
-    /// The library is on screen with nothing over it.
-    var libraryVisible = false
-    /// A game is on screen (its own input owns the controller unless the menu is open).
-    var playing = false
-    var pauseMenuOpen = false {
-        didSet {
-            if !pauseMenuOpen {
-                clearHeldKeys()
-            }
-        }
+    #if DEBUG
+    /// Lets Simulator UI tests exercise the touch-only / no-controller path even though the iOS
+    /// Simulator exposes a built-in keyboard gamepad in `GCController.controllers()`.
+    var suppressHardwareControllersForTesting = UserDefaults.standard.bool(forKey: "RetroPlayTestNoController") {
+        didSet { refreshConnection() }
     }
+    #endif
+
+    private var scopes: [ScopeEntry] = []
+    @ObservationIgnored private var nextScopeOrder = 0
 
     @ObservationIgnored private var timer: Timer?
     @ObservationIgnored private var nextID = 0
@@ -67,10 +98,71 @@ final class ControllerNavigator {
     private static let repeatDelay: TimeInterval = 0.35
     private static let repeatInterval: TimeInterval = 0.12
 
-    var context: ControllerNavContext? {
-        if pauseMenuOpen { return .pauseMenu }
-        if playing { return nil }
-        return libraryVisible ? .library : nil
+    private var topScope: ScopeEntry? {
+        scopes.max { lhs, rhs in
+            if lhs.priority != rhs.priority { return lhs.priority < rhs.priority }
+            return lhs.order < rhs.order
+        }
+    }
+
+    /// The active navigation context, or `nil` when gameplay or a system picker owns input.
+    var context: ControllerNavContext? { topScope?.context }
+
+    /// The active scope's token, or `nil` when input is suppressed.
+    var activeScopeID: UUID? {
+        guard let top = topScope, top.context != nil else { return nil }
+        return top.id
+    }
+
+    /// Registers, updates, or removes a scope in the priority stack. Pass `context: nil` to
+    /// suppress lower scopes (for example during active gameplay or a system picker).
+    func setScope(
+        id: UUID,
+        priority: ControllerNavScopePriority,
+        context: ControllerNavContext?,
+        active: Bool
+    ) {
+        let previousTopID = topScope?.id
+        let previousContext = topScope?.context
+        if active {
+            if let index = scopes.firstIndex(where: { $0.id == id }) {
+                let existing = scopes[index]
+                if existing.priority != priority || existing.context != context {
+                    scopes[index] = ScopeEntry(
+                        id: id,
+                        priority: priority,
+                        context: context,
+                        order: existing.order
+                    )
+                }
+            } else {
+                nextScopeOrder += 1
+                scopes.append(ScopeEntry(
+                    id: id,
+                    priority: priority,
+                    context: context,
+                    order: nextScopeOrder
+                ))
+            }
+        } else {
+            scopes.removeAll { $0.id == id }
+        }
+        if topScope?.id != previousTopID || topScope?.context != previousContext {
+            clearHeldKeys()
+            nextRepeat = .infinity
+        }
+    }
+
+    func removeScope(id: UUID) {
+        setScope(id: id, priority: .library, context: nil, active: false)
+    }
+
+    private var keyboardNavTarget: ScopeEntry? {
+        guard let top = topScope, let ctx = top.context else { return nil }
+        switch ctx {
+        case .pauseMenu, .alert, .playStatus: return top
+        default: return nil
+        }
     }
 
     func start() {
@@ -81,15 +173,21 @@ final class ControllerNavigator {
                 MainActor.assumeIsolated { self?.refreshConnection() }
             })
         }
-        observers.append(center.addObserver(forName: .GCKeyboardDidDisconnect, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.clearHeldKeys() }
-        })
         refreshConnection()
     }
 
     /// A pad came or went (or the app started with one connected): poll only while there's one
     /// (or while a keyboard direction key is held for repeat).
     private func refreshConnection() {
+        #if DEBUG
+        if suppressHardwareControllersForTesting {
+            isConnected = false
+            pressed = []
+            heldDirection = nil
+            stopTimerIfIdle()
+            return
+        }
+        #endif
         isConnected = GCController.controllers().contains { $0.extendedGamepad != nil }
         if isConnected {
             ensureTimer()
@@ -134,8 +232,9 @@ final class ControllerNavigator {
         }
     }
 
-    /// Handles a hardware-keyboard key edge from `GameControllerInput` while the pause menu is
-    /// the active navigation context. Returns `true` when the key was handled as menu navigation.
+    /// Handles a hardware-keyboard key edge from `GameControllerInput` while an in-game overlay
+    /// (pause menu, alert, or play status) is the active navigation scope. Returns `true` when the
+    /// key was handled as menu navigation.
     @discardableResult
     func handleKey(
         _ key: GCKeyCode,
@@ -158,21 +257,21 @@ final class ControllerNavigator {
                     nextKeyRepeat = now + Self.repeatDelay
                 }
             }
-            return context == .pauseMenu
+            return keyboardNavTarget != nil
         }
 
-        guard context == .pauseMenu else { return false }
+        guard let target = keyboardNavTarget, let targetContext = target.context else { return false }
         guard heldKeys.insert(key).inserted else { return true }
 
         if let direction {
             heldKeyDirections.removeAll { $0 == key }
             heldKeyDirections.append(key)
             heldKeyDirection = direction
-            send(direction, .pauseMenu)
+            send(direction, context: targetContext, scopeID: target.id)
             nextKeyRepeat = now + Self.repeatDelay
             ensureTimer()
         } else {
-            send(.confirm, .pauseMenu)
+            send(.confirm, context: targetContext, scopeID: target.id)
         }
         return true
     }
@@ -182,59 +281,77 @@ final class ControllerNavigator {
     }
 
     func poll(now: TimeInterval) {
-        if context == .pauseMenu, let keyDir = heldKeyDirection, now >= nextKeyRepeat {
-            send(keyDir, .pauseMenu)
+        if let target = keyboardNavTarget, let targetContext = target.context,
+           let keyDir = heldKeyDirection, now >= nextKeyRepeat {
+            send(keyDir, context: targetContext, scopeID: target.id)
             nextKeyRepeat = now + Self.repeatInterval
-        } else if context != .pauseMenu, heldKeyDirection != nil {
+        } else if keyboardNavTarget == nil, heldKeyDirection != nil {
             clearHeldKeys()
         }
 
-        guard let pad = GCController.current?.extendedGamepad
-                ?? GCController.controllers().lazy.compactMap(\.extendedGamepad).first
-        else {
+        #if DEBUG
+        let pads: [GCExtendedGamepad] = suppressHardwareControllersForTesting
+            ? []
+            : GCController.controllers().compactMap(\.extendedGamepad)
+        #else
+        let pads = GCController.controllers().compactMap(\.extendedGamepad)
+        #endif
+        guard !pads.isEmpty else {
             pressed = []
             heldDirection = nil
             return
         }
-        guard let context else {
-            // Remember what's held, so a button still down when the menu opens doesn't fire.
-            pressed = currentButtons(pad)
-            heldDirection = direction(pad)
+        let buttons = currentButtons(pads)
+        let dir = direction(pads)
+        guard let target = topScope, let context = target.context else {
+            // Remember what's held, so a button still down when a menu opens doesn't fire.
+            pressed = buttons
+            heldDirection = dir
             nextRepeat = .infinity
             return
         }
 
-        let buttons = currentButtons(pad)
         for button in buttons.subtracting(pressed) {
             switch button {
-            case .a: send(.confirm, context)
-            case .b: send(.back, context)
-            case .l1: send(.previousPage, context)
-            case .r1: send(.nextPage, context)
+            case .a: send(.confirm, context: context, scopeID: target.id)
+            case .b: send(.back, context: context, scopeID: target.id)
+            case .l1: send(.previousPage, context: context, scopeID: target.id)
+            case .r1: send(.nextPage, context: context, scopeID: target.id)
             }
         }
         pressed = buttons
 
-        let direction = direction(pad)
-        if direction != heldDirection {
-            heldDirection = direction
-            if let direction {
-                send(direction, context)
+        if dir != heldDirection {
+            heldDirection = dir
+            if let dir {
+                send(dir, context: context, scopeID: target.id)
                 nextRepeat = now + Self.repeatDelay
             }
-        } else if let direction, now >= nextRepeat {
-            send(direction, context)
+        } else if let dir, now >= nextRepeat {
+            send(dir, context: context, scopeID: target.id)
             nextRepeat = now + Self.repeatInterval
         }
     }
 
-    private func currentButtons(_ pad: GCExtendedGamepad) -> Set<Button> {
+    private func currentButtons(_ pads: [GCExtendedGamepad]) -> Set<Button> {
         var buttons: Set<Button> = []
-        if pad.buttonA.isPressed { buttons.insert(.a) }
-        if pad.buttonB.isPressed { buttons.insert(.b) }
-        if pad.leftShoulder.isPressed { buttons.insert(.l1) }
-        if pad.rightShoulder.isPressed { buttons.insert(.r1) }
+        for pad in pads {
+            if pad.buttonA.isPressed { buttons.insert(.a) }
+            if pad.buttonB.isPressed { buttons.insert(.b) }
+            if pad.leftShoulder.isPressed { buttons.insert(.l1) }
+            if pad.rightShoulder.isPressed { buttons.insert(.r1) }
+        }
         return buttons
+    }
+
+    private func direction(_ pads: [GCExtendedGamepad]) -> ControllerNavCommand? {
+        if let current = GCController.current?.extendedGamepad, let dir = direction(current) {
+            return dir
+        }
+        for pad in pads {
+            if let dir = direction(pad) { return dir }
+        }
+        return nil
     }
 
     /// D-pad first, else the left stick past half tilt; the stronger axis wins.
@@ -250,13 +367,85 @@ final class ControllerNavigator {
         return y > 0 ? .up : .down
     }
 
-    private func send(_ command: ControllerNavCommand, _ context: ControllerNavContext) {
+    private func send(_ command: ControllerNavCommand, context: ControllerNavContext, scopeID: UUID) {
         nextID += 1
-        event = Event(command: command, context: context, id: nextID)
+        event = Event(command: command, context: context, scopeID: scopeID, id: nextID)
+    }
+}
+
+private struct ControllerScopeModifier: ViewModifier {
+    @Environment(ControllerNavigator.self) private var navigator
+    let explicitID: UUID?
+    let priority: ControllerNavScopePriority
+    let context: ControllerNavContext?
+    let active: Bool
+    @State private var generatedID = UUID()
+
+    private var scopeID: UUID { explicitID ?? generatedID }
+
+    func body(content: Content) -> some View {
+        content
+            .onAppear {
+                if active {
+                    navigator.setScope(id: scopeID, priority: priority, context: context, active: true)
+                }
+            }
+            .onChange(of: active) { _, now in
+                navigator.setScope(id: scopeID, priority: priority, context: context, active: now)
+            }
+            .onChange(of: context) { _, now in
+                if active {
+                    navigator.setScope(id: scopeID, priority: priority, context: now, active: true)
+                }
+            }
+            .onDisappear {
+                navigator.removeScope(id: scopeID)
+            }
+    }
+}
+
+private struct ControllerDismissScopeModifier: ViewModifier {
+    @Environment(ControllerNavigator.self) private var navigator
+    let priority: ControllerNavScopePriority
+    let active: Bool
+    let onBack: () -> Void
+
+    @State private var scopeID = UUID()
+
+    func body(content: Content) -> some View {
+        content
+            .controllerScope(priority, context: .modal, active: active, id: scopeID)
+            .onChange(of: navigator.event) { _, event in
+                guard active, let event,
+                      event.scopeID == scopeID,
+                      event.command == .back else { return }
+                onBack()
+            }
     }
 }
 
 extension View {
+    /// Registers a controller navigation scope while `active` is true and this view is mounted.
+    /// Pass `context: nil` to suppress lower scopes (for example during gameplay or a system picker).
+    func controllerScope(
+        _ priority: ControllerNavScopePriority,
+        context: ControllerNavContext?,
+        active: Bool = true,
+        id: UUID? = nil
+    ) -> some View {
+        modifier(ControllerScopeModifier(explicitID: id, priority: priority, context: context, active: active))
+    }
+
+    /// Blocks lower scopes while `active` is true and runs `onBack` when `B` is pressed, so a
+    /// controller player can never be trapped on a dismissible modal, popover, or search overlay.
+    func controllerDismissScope(
+        _ priority: ControllerNavScopePriority,
+        active: Bool,
+        onBack: @escaping () -> Void
+    ) -> some View {
+        modifier(ControllerDismissScopeModifier(priority: priority, active: active, onBack: onBack))
+    }
+
     /// The controller cursor: a ring around the focused control.
     func controllerFocusRing(_ focused: Bool, cornerRadius: CGFloat = 14) -> some View {
         controllerFocusRing(
