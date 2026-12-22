@@ -70,6 +70,8 @@ final class PauseMenuAccessibilityUITests: XCTestCase {
         XCTAssertTrue(labels.contains { $0.hasPrefix("saves") }, "\(name): Saves isn't reachable: \(labels)")
         XCTAssertEqual(labels.filter { $0.hasPrefix("save state") }.count, 1,
                        "\(name): Save State should be announced once by VoiceOver, got \(labels)")
+        XCTAssertEqual(labels.filter { $0.hasPrefix("quick load") }.count, 1,
+                       "\(name): Quick Load should be announced once by VoiceOver, got \(labels)")
         XCTAssertEqual(labels.filter { $0.hasPrefix("airplay") }.count, 1,
                        "\(name): AirPlay should be announced once by VoiceOver, got \(labels)")
         for (what, matches) in behind {

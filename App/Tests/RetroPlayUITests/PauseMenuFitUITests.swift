@@ -94,7 +94,7 @@ final class PauseMenuFitUITests: XCTestCase {
 
         // Every row, bottom ones first (most likely past the screen), then back to the top.
         for label in ["Quit Game", "Fill Screen in Landscape", "Smooth Screen", "Haptics", "Options",
-                      "Import Battery Save…", "Reset", "No saves yet", "Saves", "Save state", "Resume"] {
+                      "Import Battery Save…", "Reset", "No saves yet", "Saves", "Quick Load", "Save state", "Resume"] {
             reach(app, label, name)
         }
         attachScreen("pause-\(name)-top")

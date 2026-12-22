@@ -103,6 +103,18 @@ final class PlayLoadTests: XCTestCase {
         XCTAssertFalse(recorder.stopCalled)
     }
 
+    /// Quick load picks the newest save (slot 0) over older slots and emits "Quick load OK".
+    func testQuickLoadPicksNewestOfMultipleSaves() async throws {
+        let urls = try commit(2)
+        submit(.quickLoad)
+        await waitUntil { self.loadedLines == ["Quick load OK"] }
+        XCTAssertEqual(recorder.loaded, urls[0])
+        XCTAssertTrue(recorder.pauseCalled)
+        XCTAssertFalse(recorder.resumeCalled)
+        XCTAssertFalse(saveBusy)
+        XCTAssertTrue(alerts.isEmpty)
+    }
+
     /// Quick load picks the newest save, even when only an older slot or a pending quick save is left.
     func testQuickLoadUsesNewestRemainingSave() async throws {
         let dir = SaveStateStore.quickSaveDirectory(system: .gba, gameID: gameID, paths: paths)

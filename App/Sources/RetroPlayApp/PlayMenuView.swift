@@ -53,13 +53,16 @@ struct PlayMenuView: View {
 
     /// Everything the controller/keyboard cursor can land on, top to bottom.
     fileprivate enum MenuItem: Hashable {
-        case resume, save, saves, saveEntry(Int), importSave, reset
+        case resume, save, quickLoad, saves, saveEntry(Int), importSave, reset
         case options, haptics, smooth, resolution, touchWithController, fill, quit
     }
+
+    private var canQuickLoad: Bool { supportsSaveState && !busy && !saveEntries.isEmpty }
 
     private var menuItems: [MenuItem] {
         var items: [MenuItem] = [.resume]
         if supportsSaveState { items.append(.save) }
+        if supportsSaveState && !saveEntries.isEmpty { items.append(.quickLoad) }
         items.append(.saves)
         if showSaves {
             items += saveEntries.indices.map(MenuItem.saveEntry)
@@ -136,6 +139,8 @@ struct PlayMenuView: View {
         .onChange(of: menuItems) { _, items in
             guard let current = focus, !items.contains(current) else { return }
             switch current {
+            case .quickLoad:
+                focus = items.contains(.save) ? .save : items.first
             case .saveEntry, .importSave, .reset:
                 focus = items.contains(.saves) ? .saves : items.first
             case .haptics, .smooth, .resolution, .touchWithController, .fill:
@@ -156,11 +161,8 @@ struct PlayMenuView: View {
         }
     }
 
-    /// Height/width of the circular quick actions (Save State, AirPlay).
+    /// Height/width of the circular quick actions (Save State, Quick Load, AirPlay).
     private var quickActionSize: CGFloat { isCompactHeight ? 44 : 52 }
-    /// Inner icon box inside `.buttonStyle(.glass).buttonBorderShape(.circle)` so its outer
-    /// circle matches `quickActionSize` (glass adds 7 pt padding on each side).
-    private var quickActionIconFrame: CGFloat { quickActionSize - 14 }
     /// Minimum label height inside `.buttonStyle(.glass)` tiles so they match the row rhythm.
     private var tileLabelMinHeight: CGFloat { isCompactHeight ? 26 : 32 }
 
@@ -197,28 +199,30 @@ struct PlayMenuView: View {
 
             // Quick actions: matching circular glass controls with short visual captions
             // (captions are hidden from VoiceOver since each button carries its own label).
-            HStack(spacing: 12) {
-                VStack(spacing: 4) {
-                    Button(action: onSave) {
-                        Image(systemName: "square.and.arrow.down")
-                            .font(.system(size: isCompactHeight ? 17 : 19, weight: .semibold))
-                            .frame(width: quickActionIconFrame, height: quickActionIconFrame)
-                    }
-                    .buttonStyle(.glass)
-                    .buttonBorderShape(.circle)
-                    .tint(.white)
-                    .accessibilityLabel("Save State")
-                    .accessibilityHint("Saves your current progress")
-                    .disabled(!supportsSaveState || busy)
-                    .menuFocus(.save, current: focus, in: Circle())
-                    Text("Save State")
-                        .font(RetroPlayFont.caption)
-                        .foregroundStyle(.white.opacity(supportsSaveState && !busy ? 0.75 : 0.35))
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.75)
-                        .accessibilityHidden(true)
-                }
-                .frame(width: isCompactHeight ? 96 : 104)
+            HStack(spacing: isCompactHeight ? 12 : 8) {
+                QuickActionButton(
+                    symbol: "square.and.arrow.down",
+                    title: "Save State",
+                    hint: "Saves your current progress",
+                    enabled: supportsSaveState && !busy,
+                    isCompactHeight: isCompactHeight,
+                    size: quickActionSize,
+                    focusItem: .save,
+                    currentFocus: focus,
+                    action: onSave
+                )
+
+                QuickActionButton(
+                    symbol: "clock.arrow.circlepath",
+                    title: "Quick Load",
+                    hint: "Loads the latest save state",
+                    enabled: canQuickLoad,
+                    isCompactHeight: isCompactHeight,
+                    size: quickActionSize,
+                    focusItem: .quickLoad,
+                    currentFocus: focus,
+                    action: { onLoadCommand(.quickLoad) }
+                )
 
                 VStack(spacing: 4) {
                     AirPlayRoutePicker()
@@ -232,7 +236,7 @@ struct PlayMenuView: View {
                         .minimumScaleFactor(0.75)
                         .accessibilityHidden(true)
                 }
-                .frame(width: isCompactHeight ? 96 : 104)
+                .frame(maxWidth: isCompactHeight ? 112 : .infinity)
             }
             .padding(.vertical, isCompactHeight ? 0 : 2)
 
@@ -335,12 +339,16 @@ extension PlayMenuView {
         case .left:
             if current == .reset, items.contains(.importSave) {
                 focus = .importSave
+            } else if current == .quickLoad, items.contains(.save) {
+                focus = .save
             } else if current == .resolution {
                 stepResolution(-1)
             }
         case .right:
             if current == .importSave, items.contains(.reset) {
                 focus = .reset
+            } else if current == .save, items.contains(.quickLoad) {
+                focus = .quickLoad
             } else if current == .resolution {
                 stepResolution(1)
             }
@@ -364,6 +372,7 @@ extension PlayMenuView {
             switch item {
             case .resume: onResume()
             case .save: if supportsSaveState && !busy { onSave() }
+            case .quickLoad: if canQuickLoad { onLoadCommand(.quickLoad) }
             case .saves: showSaves.toggle()
             case .saveEntry(let index):
                 if supportsSaveState, !busy, saveEntries.indices.contains(index) {
@@ -494,6 +503,45 @@ extension PlayMenuView {
         }
         .disclosureGroupStyle(MenuDisclosureGroupStyle(focused: focus == .saves, focusID: .saves))
         .font(RetroPlayFont.headline)
+    }
+}
+
+/// Circular glass quick action with a short visual caption (hidden from VoiceOver since the
+/// control carries its own label and hint). Glass adds 7 pt padding on each side of the circle,
+/// so the inner icon box is `size - 14`.
+private struct QuickActionButton: View {
+    let symbol: String
+    let title: String
+    let hint: String
+    let enabled: Bool
+    let isCompactHeight: Bool
+    let size: CGFloat
+    let focusItem: PlayMenuView.MenuItem
+    let currentFocus: PlayMenuView.MenuItem?
+    let action: () -> Void
+
+    var body: some View {
+        VStack(spacing: 4) {
+            Button(action: action) {
+                Image(systemName: symbol)
+                    .font(.system(size: isCompactHeight ? 17 : 19, weight: .semibold))
+                    .frame(width: size - 14, height: size - 14)
+            }
+            .buttonStyle(.glass)
+            .buttonBorderShape(.circle)
+            .tint(.white)
+            .accessibilityLabel(title)
+            .accessibilityHint(hint)
+            .disabled(!enabled)
+            .menuFocus(focusItem, current: currentFocus, in: Circle())
+            Text(title)
+                .font(RetroPlayFont.caption)
+                .foregroundStyle(.white.opacity(enabled ? 0.75 : 0.35))
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+                .accessibilityHidden(true)
+        }
+        .frame(maxWidth: isCompactHeight ? 112 : .infinity)
     }
 }
 

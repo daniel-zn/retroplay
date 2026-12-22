@@ -94,7 +94,7 @@ final class PauseMenuBehaviorUITests: XCTestCase {
             }
 
             let visible = card.intersection(window).insetBy(dx: 4, dy: 4)
-            for label in ["Resume", "Save State", "Saves", "Options", "Quit Game"] {
+            for label in ["Resume", "Save State", "Quick Load", "Saves", "Options", "Quit Game"] {
                 let item = menuItem(app, label)
                 XCTAssertTrue(item.exists, "\(name): “\(label)” missing")
                 XCTAssertTrue(visible.contains(item.frame),
@@ -103,15 +103,23 @@ final class PauseMenuBehaviorUITests: XCTestCase {
 
             // Quick-action circles match size and sit symmetrically around the card's centre line.
             let saveButton = app.buttons.labelled("Save State")
+            let quickLoadButton = app.buttons.labelled("Quick Load")
             let airPlay = app.descendants(matching: .any).labelled("AirPlay display")
-            XCTAssertTrue(saveButton.exists && airPlay.exists, "\(name): quick-action circles missing")
+            XCTAssertTrue(saveButton.exists && quickLoadButton.exists && airPlay.exists,
+                          "\(name): quick-action circles missing")
             XCTAssertEqual(saveButton.frame.width, airPlay.frame.width, accuracy: 3,
                            "\(name): Save State (\(saveButton.frame.size)) and AirPlay (\(airPlay.frame.size)) widths diverge")
             XCTAssertEqual(saveButton.frame.height, airPlay.frame.height, accuracy: 3,
                            "\(name): Save State (\(saveButton.frame.size)) and AirPlay (\(airPlay.frame.size)) heights diverge")
+            XCTAssertEqual(quickLoadButton.frame.width, saveButton.frame.width, accuracy: 3,
+                           "\(name): Quick Load (\(quickLoadButton.frame.size)) and Save State (\(saveButton.frame.size)) widths diverge")
+            XCTAssertEqual(quickLoadButton.frame.height, saveButton.frame.height, accuracy: 3,
+                           "\(name): Quick Load (\(quickLoadButton.frame.size)) and Save State (\(saveButton.frame.size)) heights diverge")
             let pairMidX = (saveButton.frame.midX + airPlay.frame.midX) / 2
             XCTAssertEqual(pairMidX, card.midX, accuracy: 3,
                            "\(name): quick-action pair midX \(pairMidX) not centred on card midX \(card.midX)")
+            XCTAssertEqual(quickLoadButton.frame.midX, card.midX, accuracy: 3,
+                           "\(name): Quick Load midX \(quickLoadButton.frame.midX) not centred on card midX \(card.midX)")
 
             // Saves and Options disclosure rows align on both leading and trailing edges.
             let saves = menuItem(app, "Saves")
@@ -372,6 +380,104 @@ final class PauseMenuBehaviorUITests: XCTestCase {
             XCTAssertTrue(haptics.waitForExistence(timeout: 5), "\(appearance): Options did not open")
             waitUntilStill(haptics)
             attachScreen("behavior-appearance-\(appearance)-open")
+        }
+    }
+
+    /// Quick Load is disabled with no saves, enables once a save exists, loads and closes the menu on tap, and is reached by right-arrow from Save State where Return loads.
+    @MainActor
+    func testQuickLoadDisabledWithoutSavesAndLoadsWithSave() {
+        // Ensure a clean no-saves starting state before asserting disabled behaviour.
+        func resetSavesIfNeeded() {
+            let cleanup = launchPaused(orientation: .portrait)
+            defer { cleanup.terminate() }
+            guard cleanup.buttons.labelled("Quick Load").isEnabled else { return }
+            menuItem(cleanup, "Saves").tap()
+            let reset = cleanup.buttons.labelled("Reset")
+            if reset.waitForExistence(timeout: 5) {
+                reset.tap()
+                let confirm = cleanup.alerts.firstMatch.buttons.labelled("Reset")
+                if confirm.waitForExistence(timeout: 5) {
+                    confirm.tap()
+                    _ = cleanup.buttons.labelled("Resume").waitForNonExistence(timeout: 10)
+                }
+            }
+        }
+        resetSavesIfNeeded()
+        defer { resetSavesIfNeeded() }
+
+        // 1. Without a save: Quick Load is disabled in portrait and landscape, and tapping it keeps the menu open.
+        do {
+            let app = launchPaused(orientation: .portrait)
+            defer { app.terminate() }
+            let quickLoad = app.buttons.labelled("Quick Load")
+            let resume = app.buttons.labelled("Resume")
+            XCTAssertTrue(quickLoad.exists, "Quick Load missing without saves")
+            XCTAssertFalse(quickLoad.isEnabled, "Quick Load must be disabled without saves")
+            attachScreen("quickload-no-save-portrait")
+            quickLoad.tap()
+            XCTAssertTrue(resume.exists, "Tapping disabled Quick Load must not close the menu")
+
+            XCUIDevice.shared.orientation = .landscapeLeft
+            XCTAssertTrue(waitForCondition(timeout: 5) {
+                let f = app.windows.firstMatch.frame
+                return f.width > f.height
+            }, "Window did not rotate to landscape")
+            let menu = app.descendants(matching: .any)["playMenu"].firstMatch
+            waitUntilStill(menu)
+            XCTAssertFalse(quickLoad.isEnabled, "Quick Load must stay disabled in landscape without saves")
+            attachScreen("quickload-no-save-landscape")
+
+            // Save a state now so subsequent checks have a real save on disk.
+            app.buttons.labelled("Save State").tap()
+            XCTAssertTrue(resume.waitForNonExistence(timeout: 10), "Save State did not close the pause menu")
+        }
+
+        // 2. With a save: Quick Load is enabled in portrait and landscape, and tapping it closes the menu.
+        do {
+            let app = launchPaused(orientation: .portrait)
+            defer { app.terminate() }
+            let quickLoad = app.buttons.labelled("Quick Load")
+            let resume = app.buttons.labelled("Resume")
+            XCTAssertTrue(quickLoad.exists && quickLoad.isEnabled, "Quick Load must be enabled when a save exists")
+            attachScreen("quickload-with-save-portrait")
+
+            XCUIDevice.shared.orientation = .landscapeLeft
+            XCTAssertTrue(waitForCondition(timeout: 5) {
+                let f = app.windows.firstMatch.frame
+                return f.width > f.height
+            }, "Window did not rotate to landscape")
+            let menu = app.descendants(matching: .any)["playMenu"].firstMatch
+            waitUntilStill(menu)
+            XCTAssertTrue(quickLoad.isEnabled, "Quick Load must stay enabled in landscape with a save")
+            attachScreen("quickload-with-save-landscape")
+
+            quickLoad.tap()
+            XCTAssertTrue(resume.waitForNonExistence(timeout: 10), "Quick Load did not close the pause menu")
+        }
+
+        // 3. Controller/keyboard focus reaches Quick Load via Up -> Down -> Right, and Return loads & closes.
+        do {
+            let app = launchPaused(orientation: .portrait, menuKeys: "up,down,right")
+            defer { app.terminate() }
+            let menu = app.descendants(matching: .any)["playMenu"].firstMatch
+            let quickLoad = app.buttons.labelled("Quick Load")
+            XCTAssertTrue(menu.waitForExistence(timeout: 10) && quickLoad.isEnabled, "Quick Load missing for focus test")
+            let ring = waitForAccentRing(
+                rowFrame: { quickLoad.frame },
+                cardFrame: { menu.frame },
+                landscape: false,
+                timeout: 8
+            )
+            attachScreen("quickload-focus-portrait")
+            XCTAssertNotNil(ring, "Focus ring not visible on Quick Load after Up -> Down -> Right")
+        }
+
+        do {
+            let app = launchPaused(orientation: .portrait, menuKeys: "up,down,right,return")
+            defer { app.terminate() }
+            let resume = app.buttons.labelled("Resume")
+            XCTAssertTrue(resume.waitForNonExistence(timeout: 10),
+                          "Return on focused Quick Load did not load and close the pause menu")
         }
     }
 

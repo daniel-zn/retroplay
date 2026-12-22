@@ -107,6 +107,17 @@ final class AppStoreScreenshotsUITests: XCTestCase {
                           "-retroplay.touchWithController", "YES"])
         let resume = app.buttons.matching(NSPredicate(format: "label BEGINSWITH[c] %@", "Resume")).firstMatch
         XCTAssertTrue(resume.waitForExistence(timeout: 45), "pause menu: no Resume")
+        // Save once and reopen so Quick Load is shown enabled alongside Save State and AirPlay.
+        let save = app.buttons.labelled("Save State")
+        if save.waitForExistence(timeout: 5), save.isEnabled {
+            save.tap()
+            _ = resume.waitForNonExistence(timeout: 10)
+            let pause = app.buttons.labelled("Pause menu")
+            if pause.waitForExistence(timeout: 10) {
+                pause.tap()
+                XCTAssertTrue(resume.waitForExistence(timeout: 10), "pause menu: did not reopen after Save State")
+            }
+        }
         Thread.sleep(forTimeInterval: 1.5)
         attachScreen("appstore-4-pause-menu")
         app.terminate()
