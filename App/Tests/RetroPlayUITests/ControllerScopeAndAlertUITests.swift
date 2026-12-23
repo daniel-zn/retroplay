@@ -212,7 +212,7 @@ final class ControllerScopeAndAlertUITests: XCTestCase {
                           "Library scope not restored after closing imports popover: \(vc.stateValue())")
         }
 
-        // 4. Search blocks library input and closes on B.
+        // 4. Search stays closed on rotation from rest, claims modal scope when opened, and closes on B.
         do {
             let (app, vc) = launchWithController(["-retroplay.libraryLayout", "grid"])
             defer { closeActiveApp() }
@@ -224,8 +224,11 @@ final class ControllerScopeAndAlertUITests: XCTestCase {
                 return f.width > f.height
             })
             let field = app.searchFields.firstMatch
-            XCTAssertTrue(field.waitForExistence(timeout: 5), "Search field not visible in landscape")
-            field.tap()
+            XCTAssertFalse(field.exists && field.isHittable, "Search field opened by itself after rotation from rest")
+            let searchButton = app.buttons.matching(NSPredicate(format: "label ==[c] %@", "Search")).firstMatch
+            XCTAssertTrue(searchButton.waitForExistence(timeout: 5), "Search button not visible in landscape")
+            searchButton.tap()
+            XCTAssertTrue(field.waitForExistence(timeout: 5), "Search field did not open after tapping Search")
             XCTAssertTrue(vc.waitForField("ctx", equals: "modal"),
                           "Search should claim modal scope: \(vc.stateValue())")
             _ = vc.send("b")

@@ -242,61 +242,6 @@ struct PackageSpine: View {
     }
 }
 
-/// The top of a game's box, seen as the row looks down on it: on a cardboard box the cover's
-/// art runs over the top from its top edge; a case is its plastic. Drawn back edge up.
-struct PackageTop: View {
-    let system: SystemID
-    let cover: CoverArt?
-    /// The front's corner radius: the top's front corners follow it round.
-    var cornerRadius: CGFloat = 10
-
-    var body: some View {
-        let package = RetailPackage.of(system)
-        let boxArt = cover.flatMap { $0.isBoxArt ? $0.image : nil }
-        GeometryReader { geo in
-            let w = geo.size.width, h = geo.size.height
-            let front = min(cornerRadius, h * 0.5)
-            let back = min(cornerRadius * 0.6, h * 0.3)
-            ZStack {
-                if let boxArt, package.material == .cardboard {
-                    Image(uiImage: boxArt)
-                        .resizable()
-                        .interpolation(.medium)
-                        .scaledToFill()
-                        .frame(width: w, height: h, alignment: .top)
-                        .clipped()
-                } else if let color = package.spineColor {
-                    color.color
-                } else if let boxArt, let edge = CoverEdgeColor.left(of: boxArt) {
-                    Color(uiColor: edge)
-                } else {
-                    RetroPlayTheme.systemTint(system).opacity(0.9)
-                }
-            }
-            .overlay {
-                // The front edge catches the light; the top falls away towards the back.
-                LinearGradient(
-                    stops: [
-                        .init(color: .black.opacity(0.28), location: 0),
-                        .init(color: .clear, location: 0.6),
-                        .init(color: .white.opacity(package.material == .cardboard ? 0.18 : 0.26), location: 1),
-                    ],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-            }
-            .clipShape(UnevenRoundedRectangle(
-                topLeadingRadius: back,
-                bottomLeadingRadius: front,
-                bottomTrailingRadius: front,
-                topTrailingRadius: back,
-                style: .continuous
-            ))
-        }
-        .accessibilityHidden(true)
-    }
-}
-
 private extension UIColor {
     var rgb: RetailPackage.RGB {
         var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
@@ -309,32 +254,14 @@ private extension UIColor {
 @MainActor
 enum CoverEdgeColor {
     private static let leftCache = NSCache<UIImage, UIColor>()
-    private static let topCache = NSCache<UIImage, UIColor>()
 
     /// Average colour down a cover's left edge (its spine side).
     static func left(of image: UIImage) -> UIColor? {
-        edge(of: image, cache: leftCache) { cg in
-            guard cg.width > 4, cg.height > 0 else { return nil }
-            return CGRect(x: 0, y: 0, width: max(cg.width / 25, 1), height: cg.height)
-        }
-    }
-
-    /// Average colour along a cover's top edge.
-    static func top(of image: UIImage) -> UIColor? {
-        edge(of: image, cache: topCache) { cg in
-            guard cg.width > 0, cg.height > 4 else { return nil }
-            return CGRect(x: 0, y: 0, width: cg.width, height: max(cg.height / 25, 1))
-        }
-    }
-
-    private static func edge(
-        of image: UIImage,
-        cache: NSCache<UIImage, UIColor>,
-        strip: (CGImage) -> CGRect?
-    ) -> UIColor? {
-        if let known = cache.object(forKey: image) { return known }
-        guard let cg = image.cgImage, let rect = strip(cg), let color = average(cg, rect) else { return nil }
-        cache.setObject(color, forKey: image)
+        if let known = leftCache.object(forKey: image) { return known }
+        guard let cg = image.cgImage, cg.width > 4, cg.height > 0,
+              let color = average(cg, CGRect(x: 0, y: 0, width: max(cg.width / 25, 1), height: cg.height))
+        else { return nil }
+        leftCache.setObject(color, forKey: image)
         return color
     }
 

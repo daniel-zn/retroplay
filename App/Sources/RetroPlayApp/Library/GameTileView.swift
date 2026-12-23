@@ -13,8 +13,6 @@ struct GameArtworkView: View {
     var cornerRadius: CGFloat = 12
     /// Label title size; tiles use the default, wide cards go larger.
     var labelTitleSize: CGFloat = 13
-    /// Draws only the system background without the title (cached as a per-system template).
-    var omitLabelTitle = false
 
     @Environment(\.colorScheme) private var colorScheme
 
@@ -92,25 +90,23 @@ struct GameArtworkView: View {
             )
             Self.scanlineTile
                 .resizable(resizingMode: .tile)
-            if !omitLabelTitle {
-                VStack(alignment: .leading, spacing: 0) {
-                    Spacer(minLength: 4)
-                    // Drawn into the art, so sized to the tile rather than Dynamic Type (the
-                    // title under the tile grows instead); at larger text sizes a long word
-                    // would otherwise break mid-word.
-                    Text(game.displayName)
-                        .font(RetroPlayFont.fixed(labelTitleSize + 3))
-                        .foregroundStyle(.white)
-                        .lineSpacing(0)
-                        .lineLimit(4)
-                        .minimumScaleFactor(0.6)
-                        .allowsTightening(true)
-                        .multilineTextAlignment(.leading)
-                        .shadow(color: .black.opacity(0.5), radius: 0, x: 1, y: 1)
-                }
-                .padding(8)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            VStack(alignment: .leading, spacing: 0) {
+                Spacer(minLength: 4)
+                // Drawn into the art, so sized to the tile rather than Dynamic Type (the
+                // title under the tile grows instead); at larger text sizes a long word
+                // would otherwise break mid-word.
+                Text(game.displayName)
+                    .font(RetroPlayFont.fixed(labelTitleSize + 3))
+                    .foregroundStyle(.white)
+                    .lineSpacing(0)
+                    .lineLimit(4)
+                    .minimumScaleFactor(0.6)
+                    .allowsTightening(true)
+                    .multilineTextAlignment(.leading)
+                    .shadow(color: .black.opacity(0.5), radius: 0, x: 1, y: 1)
             }
+            .padding(8)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
     }
 }

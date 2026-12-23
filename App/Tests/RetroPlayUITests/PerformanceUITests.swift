@@ -122,8 +122,8 @@ final class PerformanceUITests: XCTestCase {
                 let a = idle1.perf[key] ?? Stat(), b = swiped.perf[key] ?? Stat()
                 return "\(b.count - a.count)x \(String(format: "%.1f", b.total - a.total)) ms (worst \(b.worst))"
             }
-            print("[perf] \(layout) idle \(String(format: "%.1f", idleSeconds)) s: frames \(delta(idle0.counts, idle1.counts, "frames")) late \(delta(idle0.counts, idle1.counts, "late")) lostMS \(delta(idle0.counts, idle1.counts, "lostMS"))")
-            print("[perf] \(layout) swiping: frames \(delta(idle1.counts, swiped.counts, "frames")) late \(delta(idle1.counts, swiped.counts, "late")) lostMS \(delta(idle1.counts, swiped.counts, "lostMS")) coverReads \(delta(idle1.counts, swiped.counts, "coverReads")) library \(delta(idle1.counts, swiped.counts, "library")) carousel \(delta(idle1.counts, swiped.counts, "carousel")) | sort \(perfDelta("LibrarySort")) | boxes \(perfDelta("CoverBox")) | scene frames \(perfDelta("CoverFlowFrame"))")
+            print("[perf] \(layout) idle \(String(format: "%.1f", idleSeconds)) s: frames \(delta(idle0.counts, idle1.counts, "frames")) late \(delta(idle0.counts, idle1.counts, "late")) lostMS \(delta(idle0.counts, idle1.counts, "lostMS")) memMB \(idle0.counts["memMB"] ?? -1)->\(idle1.counts["memMB"] ?? -1)")
+            print("[perf] \(layout) swiping: frames \(delta(idle1.counts, swiped.counts, "frames")) late \(delta(idle1.counts, swiped.counts, "late")) lostMS \(delta(idle1.counts, swiped.counts, "lostMS")) memMB \(idle1.counts["memMB"] ?? -1)->\(swiped.counts["memMB"] ?? -1) coverReads \(delta(idle1.counts, swiped.counts, "coverReads")) library \(delta(idle1.counts, swiped.counts, "library")) carousel \(delta(idle1.counts, swiped.counts, "carousel")) | sort \(perfDelta("LibrarySort"))")
             XCTAssertGreaterThan(delta(idle1.counts, swiped.counts, "frames"), 0, "\(layout): the probe counted no frames")
         }
     }

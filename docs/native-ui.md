@@ -24,11 +24,12 @@ Survey of RetroPlay's SwiftUI and UIKit surfaces across the iOS 26 app (`App/Sou
 ### 1. Library, Cover Flow Chrome, Tabs and System Picker
 
 - **Library navigation (`AppEntry.swift`)**
-  - Uses native `NavigationStack`, `.navigationDestination(item:)`, `.searchable(text:isPresented:placement:prompt:)`, `.searchFocused`, `.fileImporter`, `.sheet`, `.alert`, and `.scrollEdgeEffectStyle(.soft, for: .top)`. Already native.
+  - Uses native `NavigationStack`, `.fullScreenCover(item:)`, `.searchable(text:isPresented:prompt:)` with `.searchToolbarBehavior(.minimize)` and `DefaultToolbarItem(kind: .search, placement: .bottomBar)`, `.searchFocused`, `.fileImporter`, `.sheet`, `.alert`, and `.scrollEdgeEffectStyle(.soft, for: .top)`. Already native.
 - **System picker & sorting (`LibraryFilterMenu`, `Library/LibraryHomeComponents.swift`)**
   - Uses native `Menu` inside `ToolbarItemGroup(placement: .topBarTrailing)` with `Section`, `Picker(.menu)` for sort order, and `Toggle` rows for system tabs with two-line subtitle game counts. Already native.
-- **Cover Flow 3D shelf and retail boxes (`Library/CoverFlowStageView.swift`, `Library/RetailPackageViews.swift`, `Library/LibraryCoverFlowView.swift`, `Library/GameTileView.swift`)**
-  - **Keep custom**: RealityKit 3D box/case shelf, retail package geometry, generated fallback cover artwork (`GameArtworkView`), `CoverFlowSnapping`, and scroll-rest geometry (`LibraryRestPageHold`, `CoverFlow.PageRest.target`) *are* RetroPlay's signature Cover Flow look and pull-to-search scroll behaviour.
+- **Cover Flow 3D shelf and retail boxes (`Library/RetailPackageViews.swift`, `Library/LibraryCoverFlowView.swift`, `Library/GameTileView.swift`)**
+  - **Native scrolling**: horizontal `ScrollView` with `.scrollTargetLayout()`, `.scrollTargetBehavior(.viewAligned)`, `.contentMargins`, `.scrollPosition`, and `.onScrollGeometryChange` / `.onScrollPhaseChange`.
+  - **Keep custom**: SwiftUI hinged 3D box transforms (`rotation3DEffect` via `visualEffect`), retail package geometry, and generated fallback cover artwork (`GameArtworkView`) *are* RetroPlay's signature Cover Flow look.
 - **Library grid (`Library/LibraryGridView.swift`, `Library/GameTileView.swift`)**
   - Uses native `ScrollView`, `LazyVGrid`, `.scrollPosition`, `.contextMenu`, `Menu`/`Button` with `role: .destructive`.
   - **`RetroPlayPressStyle` (`Theme/RetroPlayTheme.swift`)** — **Keep custom**: subtle 0.96 spring press feedback on cover art tiles/cards has no direct SwiftUI button style equivalent without altering border/tint chrome.
@@ -36,7 +37,7 @@ Survey of RetroPlay's SwiftUI and UIKit surfaces across the iOS 26 app (`App/Sou
   - **`SectionHeading` (`Library/LibraryHomeComponents.swift`)** — **Keep custom**: displays the italic glitching section title with trailing sort text above `LazyVGrid` (which is not a `List` `Section`).
 - **Empty states (`LibraryOnboardingView`, `EmptyFilterView`, `Library/LibraryHomeComponents.swift`)**
   - **`EmptyFilterView`** — **Swap** from hand-built `VStack` to native `ContentUnavailableView` (keeping the italic glitching heading and side-by-side `.buttonStyle(.glass)` / `.buttonStyle(.glassProminent)` buttons).
-  - **`LibraryOnboardingView`** — **Swap** primary "Import Games" button from `RetroPlayPrimaryButtonStyle` to native `.buttonStyle(.glassProminent)` + `.controlSize(.large)` + `.buttonBorderShape(.capsule)`, and combine each system row's accessibility children. **Keep** the 9-system format reference card layout (richer than a plain `ContentUnavailableView` and sized with `minHeight: libraryRestPage?.height` so pull-to-search behaves cleanly on an empty library).
+  - **`LibraryOnboardingView`** — **Swap** primary "Import Games" button from `RetroPlayPrimaryButtonStyle` to native `.buttonStyle(.glassProminent)` + `.controlSize(.large)` + `.buttonBorderShape(.capsule)`, and combine each system row's accessibility children. **Keep** the 9-system format reference card layout (richer than a plain `ContentUnavailableView`).
 
 ### 2. Toolbars and Menus
 
@@ -89,11 +90,9 @@ Survey of RetroPlay's SwiftUI and UIKit surfaces across the iOS 26 app (`App/Sou
 - **Lists**:
   - `SettingsView`, `KeptSavesView`, `OpenSourceLicensesView`, `ComponentLicenseView`, `SaveImportSheet`, and `recentSearchesList` all use native `List`.
 - **Search (`AppEntry.swift`, `Library/LibrarySearchCommand.swift`, `Library/LibraryHomeComponents.swift`)**:
-  - Uses native `.searchable(text:isPresented:placement:prompt:)`, `.searchFocused`, `.onSubmit(of: .search)`, `.scrollDismissesKeyboard(.interactively)`, `RetroPlayUnavailableView` (`ContentUnavailableView`), and native `List` + `.onDelete` for recent searches.
+  - Uses native `.searchable(text:isPresented:prompt:)`, `.searchToolbarBehavior(.minimize)`, `.searchFocused`, `.onSubmit(of: .search)`, `.scrollDismissesKeyboard(.interactively)`, `RetroPlayUnavailableView` (`ContentUnavailableView`), and native `List` + `.onDelete` for recent searches (`LibrarySearchUITests`).
   - **Keep custom**:
-    - `LibraryRestPageHold` and `CoverFlow.PageRest.target` — required so UIKit snaps the pull-to-search bar cleanly between fully hidden and fully shown in Cover Flow and short grids (`LibrarySearchBarStateUITests`).
     - `keyboardSwipeDownDismiss` (`LibraryHomeComponents.swift`) — required on non-scrolling `ContentUnavailableView` search states where `.scrollDismissesKeyboard` does not fire.
-    - `activateSearch()` focus delay — required so Command-F (`LibrarySearchCommand`, native `CommandGroup`) focuses the search field after `.searchable` presents it.
 
 ### 6. Scroll Edge Effects and Liquid Glass
 

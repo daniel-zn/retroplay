@@ -18,11 +18,6 @@ struct LibraryGridView<Header: View>: View {
     /// System filter currently shown (nil for search results); changing it returns to the top
     /// so a short filter doesn't inherit a collapsed navigation bar from a longer scrolled list.
     var filter: SystemTab? = nil
-    /// Minimum content height (the viewport height at rest) so short grids still have room to
-    /// scroll up and hide a pulled-down search bar cleanly.
-    var minHeight: CGFloat = 0
-    /// Reports vertical scroll phase changes so the root locks the resting page size.
-    var onScrollPhase: ((ScrollPhase) -> Void)? = nil
     /// Precomputed `game.id -> index` map matching `games`, avoiding per-pass enumerated copies.
     var gameIndexByID: [UUID: Int]? = nil
     /// Reads covers near a tile ahead of time (the index shown, and how far either way).
@@ -97,12 +92,8 @@ struct LibraryGridView<Header: View>: View {
                 .padding(.bottom, 24)
                 .padding(.top, 4)
             }
-            .frame(minHeight: minHeight, alignment: .top)
         }
         .scrollPosition($scrollPosition)
-        .onScrollPhaseChange { _, phase in
-            onScrollPhase?(phase)
-        }
         .onChange(of: filter) { _, _ in
             scrollPosition.scrollTo(edge: .top)
         }

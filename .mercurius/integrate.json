@@ -37,9 +37,7 @@
             "tests": [
               "LibraryTopBarUITests",
               "CoverFlowTapUITests",
-              "LibraryFastSwipeUITests",
-              "LibraryPullToSearchUITests",
-              "LibrarySearchBarStateUITests"
+              "LibrarySearchUITests"
             ]
           },
           {

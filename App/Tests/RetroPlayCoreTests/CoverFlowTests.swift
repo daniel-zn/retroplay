@@ -3,61 +3,55 @@ import XCTest
 @testable import RetroPlayCore
 
 final class CoverFlowTests: XCTestCase {
-    /// The library asks for the same sizes on every frame of a pull down; the gap search runs
-    /// once for them (it was most of the main thread's time while pulling Cover Flow).
-    func testSameSizesSearchTheGapOnce() {
-        let before = CoverFlow.Metrics.gapSearches
-        let first = CoverFlow.Metrics.fitting(width: 417, height: 533, tallestAspect: 0.57, deepestBox: 0.16)
-        for _ in 0..<20 {
-            XCTAssertEqual(CoverFlow.Metrics.fitting(width: 417, height: 533, tallestAspect: 0.57, deepestBox: 0.16), first)
-        }
-        XCTAssertEqual(CoverFlow.Metrics.gapSearches - before, 1)
-        XCTAssertEqual(first.rightGap, CoverFlow.Metrics.fitting(width: 417, height: 533, tallestAspect: 0.57, deepestBox: 0.16).rightGap)
-    }
-
     private let a = UUID(), b = UUID(), c = UUID(), d = UUID()
 
     // MARK: Focus after the list changes
 
+    /// Keeps the centred game in place when the list is re-sorted and it is still present.
     func testKeepsTheCentredGameWhileItIsListed() {
-        // A new sort moves it; it stays in the middle.
         XCTAssertEqual(CoverFlow.focus(in: [c, a, b], current: a, currentIndex: 0, remembered: b), a)
     }
 
+    /// Replaces a deleted middle game with the game that moved into its slot.
     func testDeletedGameIsReplacedByTheOneThatTookItsPlace() {
         XCTAssertEqual(CoverFlow.focus(in: [a, c, d], current: b, currentIndex: 1), c)
     }
 
+    /// Centres the new last game when the old last game is deleted.
     func testDeletingTheLastGameCentresTheNewLast() {
         XCTAssertEqual(CoverFlow.focus(in: [a, b], current: c, currentIndex: 2), b)
     }
 
+    /// Restores the game last centred in a filter when switching back to it.
     func testSwitchingFilterReturnsToTheGameLastCentredThere() {
         XCTAssertEqual(CoverFlow.focus(in: [a, b, c], current: d, remembered: c), c)
     }
 
+    /// Prefers a filter's remembered game over carrying the previous filter's centred game.
     func testSwitchingBackToAFilterBeatsKeepingTheCentredGame() {
-        // All (on c) → GBA (on b) → All: back to c, though All lists b too.
         XCTAssertEqual(CoverFlow.focus(in: [a, b, c], current: b, remembered: c), c)
     }
 
+    /// Keeps the centred game on first visit to a filter that contains it.
     func testFirstVisitToAFilterKeepsTheCentredGameWhenItHasIt() {
-        // All → GBA while a GBA game is in the middle.
         XCTAssertEqual(CoverFlow.focus(in: [a, b, c], current: b, remembered: nil), b)
         XCTAssertEqual(CoverFlow.focus(in: [a, b, c], current: b, remembered: d), b)
     }
 
+    /// Falls back to the first game when neither the remembered nor current game is listed.
     func testFallsBackToTheFirstGame() {
         XCTAssertEqual(CoverFlow.focus(in: [a, b], current: d, remembered: c), a)
         XCTAssertEqual(CoverFlow.focus(in: [a, b], current: nil), a)
     }
 
+    /// Returns no focus for an empty list.
     func testEmptyListHasNoFocus() {
         XCTAssertNil(CoverFlow.focus(in: [], current: a, currentIndex: 0, remembered: a))
     }
 
     // MARK: Remembered position
 
+    /// Round-trips per-filter focus memory through its serialized string.
     func testMemoryRoundTrips() {
         var memory = CoverFlow.Memory(raw: "")
         memory["all"] = a
@@ -69,6 +63,7 @@ final class CoverFlowTests: XCTestCase {
         XCTAssertNil(restored["n64"])
     }
 
+    /// Overwrites and removes individual filter entries in focus memory.
     func testMemoryOverwritesAndClears() {
         var memory = CoverFlow.Memory(raw: "all=\(a.uuidString)")
         memory["all"] = c
@@ -77,6 +72,7 @@ final class CoverFlowTests: XCTestCase {
         XCTAssertEqual(memory.raw, "")
     }
 
+    /// Ignores malformed entries when decoding persisted focus memory.
     func testMemorySkipsDamagedEntries() {
         let memory = CoverFlow.Memory(raw: "all=nonsense;;gba;nds=\(d.uuidString)")
         XCTAssertEqual(memory.games, ["nds": d])
@@ -84,9 +80,8 @@ final class CoverFlowTests: XCTestCase {
 
     // MARK: Geometry
 
+    /// Draws every cover shape at the row's width without stretching and fits overly tall art to the slot height.
     func testEveryCoverSharesOneWidth() {
-        // Wide, square and tall boxes in one row: all drawn the same width, each as tall as
-        // its own shape (never stretched).
         let metrics = CoverFlow.Metrics.fitting(width: 402, height: 560, tallestAspect: 0.58)
         for aspect in [0.58, 0.71, 1.0, 1.1, 1.37, 1.4] {
             let size = metrics.coverSize(aspect: aspect)
@@ -94,145 +89,81 @@ final class CoverFlowTests: XCTestCase {
             XCTAssertEqual(size.width / size.height, aspect, accuracy: 1e-9, "for \(aspect)")
             XCTAssertLessThanOrEqual(size.height, metrics.coverHeight + 0.5)
         }
-        // Box art taller than the row made room for is fitted to the height (narrower) rather
-        // than running over it.
         let taller = metrics.coverSize(aspect: 0.5)
         XCTAssertEqual(taller.height, metrics.coverHeight)
         XCTAssertLessThan(taller.width, metrics.coverWidth)
     }
 
+    /// Limits cover width from the tallest system aspect in height-constrained landscape layouts.
     func testTheTallestCoverSetsTheWidth() {
-        // Landscape: the height limits it, so the tallest shape in the list decides the width.
         let upright = CoverFlow.Metrics.fitting(width: 874, height: 280, tallestAspect: 0.71)
         XCTAssertEqual(upright.coverWidth, (280 * 0.71).rounded(.down))
         XCTAssertLessThanOrEqual(upright.coverHeight, 280)
         let psp = CoverFlow.Metrics.fitting(width: 874, height: 280, tallestAspect: 0.58)
         XCTAssertLessThan(psp.coverWidth, upright.coverWidth)
         XCTAssertLessThanOrEqual(psp.coverHeight, 280)
-        // Only wide covers in the list: they grow as wide as the stacks leave room for.
         let wide = CoverFlow.Metrics.fitting(width: 874, height: 280, tallestAspect: 1.37)
         XCTAssertEqual(wide.coverWidth, 383)
-        // Never below the minimum, even with large text squeezing the space.
         XCTAssertEqual(CoverFlow.Metrics.fitting(width: 750, height: 40).coverWidth, 110)
     }
 
+    /// Sizes portrait covers to 60% of the screen width while keeping the tallest box inside the available height.
     func testPortraitCoverFillsMostOfTheScreen() {
-        // iPhone 17 Pro Max portrait: 440 wide, ~560 left for the covers.
         let metrics = CoverFlow.Metrics.fitting(width: 440, height: 560, tallestAspect: 0.71)
-        // 60% of the width (it was 80%, then 68%), leaving the stacks room either side.
         XCTAssertEqual(metrics.coverWidth, (440 * 0.6).rounded(.down))
         XCTAssertLessThan(metrics.coverWidth, 440 * 0.62)
-        // The old fit (56% of the width, square) left most of the height empty.
-        // The tallest boxes stand within the height.
         XCTAssertLessThanOrEqual(metrics.coverHeight, 560)
-        // A smaller phone, and a short space (large text): the slot never outgrows it.
         XCTAssertEqual(CoverFlow.Metrics.fitting(width: 375, height: 500).coverWidth, 225)
         let squeezed = CoverFlow.Metrics.fitting(width: 402, height: 240)
         XCTAssertEqual(squeezed.coverWidth, (240 * 0.71).rounded(.down))
         XCTAssertLessThanOrEqual(squeezed.coverHeight, 240)
     }
 
-    func testSideCoversStack() {
-        // Spread out along the flanks (they were 11% of a cover apart), still overlapping.
-        let metrics = CoverFlow.Metrics(coverSide: 200)
-        XCTAssertLessThan(metrics.stackSpacing, metrics.coverWidth / 5)
-        XCTAssertGreaterThanOrEqual(metrics.stackSpacing, metrics.coverWidth * 0.16)
-    }
-
-    func testSideCoversTurnPartWayToShowTheirFronts() {
-        // Turned less than edge-on (they were 70°), so the stacks fill the flanks.
-        XCTAssertLessThanOrEqual(CoverFlow.sideAngle, 56)
-        XCTAssertGreaterThanOrEqual(CoverFlow.sideAngle, 45)
-    }
-
-    func testFirstSideCoverStandsCloseToTheMiddle() {
-        // Under half a cover out: the right cover tucks in behind the middle one's edge.
-        let metrics = CoverFlow.Metrics(coverSide: 300)
-        XCTAssertEqual(metrics.firstGap, 135)
-        XCTAssertEqual(-metrics.step + metrics.pose(distance: -metrics.step).xShift, -metrics.firstGap)
-        // Was 64% of a cover, then 50%; the stack behind keeps its spacing.
-        XCTAssertLessThan(metrics.firstGap, 300 * 0.5)
-        let second = -metrics.step * 2 + metrics.pose(distance: -metrics.step * 2).xShift
-        XCTAssertEqual(-second - metrics.firstGap, metrics.stackSpacing)
-    }
-
+    /// Uses a controlled scroll step wider than stacked spacing and at least 120 points.
     func testOneGameIsAFullDragAway() {
-        // The finger drags about as far per game as the middle cover moves to the side, so
-        // the row tracks it calmly instead of racing through the tightly packed stack.
         let metrics = CoverFlow.Metrics(coverSide: 300)
         XCTAssertGreaterThan(metrics.step, metrics.stackSpacing * 2)
         XCTAssertGreaterThanOrEqual(metrics.step, 120)
-    }
-
-    // MARK: Swipes
-
-    private let swipe = CoverFlow.Metrics(coverSide: 300)
-
-    /// Where a swipe that started centred on `from` and was let go at `release` (in covers)
-    /// comes to rest.
-    private func rest(from: Double = 10, _ release: Double, _ velocity: Double, count: Int = 50) -> Int {
-        swipe.restingIndex(start: from * swipe.step, release: release * swipe.step, velocity: velocity, count: count)
-    }
-
-    func testSlowReleaseSettlesOnTheNearestCover() {
-        XCTAssertEqual(rest(10.3, 0), 10)
-        XCTAssertEqual(rest(10.6, 120), 11)
-        XCTAssertEqual(rest(10.6, -120), 11)
-        // A slow drag across several covers stays where it was let go.
-        XCTAssertEqual(rest(16.2, 100), 16)
-    }
-
-    func testNudgeMovesOneGame() {
-        // A light push (below a flick) moves to the next game, either way.
-        XCTAssertEqual(rest(10.3, 500), 11)
-        XCTAssertEqual(rest(10.2, 650), 11)
-        XCTAssertEqual(rest(9.7, -500), 9)
-    }
-
-    func testGentleFlicksCarryAFewGames() {
-        XCTAssertEqual(rest(10.3, 900), 12)
-        XCTAssertEqual(rest(10.3, 1100), 13)
-        XCTAssertEqual(rest(9.7, -900), 8)
-    }
-
-    func testFasterFlicksTravelFurther() {
-        // Momentum: the faster the flick, the further it goes.
-        XCTAssertEqual(rest(10.3, 2000), 15)
-        XCTAssertEqual(rest(10.3, 3000), 18)
-        XCTAssertEqual(rest(10.3, 5000), 23)
-        XCTAssertLessThan(rest(10.3, 2000), rest(10.3, 5000))
-        // However hard: never past the limit.
-        XCTAssertEqual(rest(from: 40, 40.3, 60_000, count: 100), 40 + CoverFlow.maxSwipeTravel)
-        XCTAssertEqual(rest(from: 40, 39.7, -60_000, count: 100), 40 - CoverFlow.maxSwipeTravel)
-    }
-
-    func testFastLongDragKeepsWhatTheFingerCovered() {
-        // A quick drag across five covers, then a flick: at least as far as the finger went.
-        XCTAssertGreaterThanOrEqual(rest(15.1, 2000), 15)
-    }
-
-    func testFlickAgainstTheDragGoesBackwards() {
-        // Nudged right, then flicked left: back past where it started.
-        XCTAssertLessThan(rest(10.4, -900), 10)
-    }
-
-    func testSwipeStartingMidRowCountsFromTheNearestCover() {
-        // Caught while still moving (between 7 and 8): a swipe counts from 8.
-        XCTAssertEqual(rest(from: 7.6, 8.1, 500), 9)
-    }
-
-    func testSwipesStopAtTheEnds() {
-        XCTAssertEqual(rest(from: 0, 0.2, -5000, count: 5), 0)
-        XCTAssertEqual(rest(from: 4, 3.8, 5000, count: 5), 4)
-        XCTAssertEqual(rest(from: 0, 0, 900, count: 1), 0)
-        XCTAssertEqual(swipe.restingIndex(start: 0, release: 0, velocity: 900, count: 0), 0)
-    }
-
-    func testLandscapeCoversStillNeedAFullDragPerGame() {
-        // Small (height-limited) covers: a game is still at least 120 points of drag.
         XCTAssertEqual(CoverFlow.Metrics.fitting(width: 874, height: 190).step, 120)
     }
 
+    /// Keeps the spine projection equal to the turned spine's horizontal width (`depth * sin(sideAngle)`).
+    func testSpineProjectionUsesPerpendicularAngle() {
+        let expected = 26 * sin(CoverFlow.sideAngle * .pi / 180)
+        XCTAssertEqual(CoverFlow.Metrics.spineProjection(depth: 26), expected, accuracy: 1e-9)
+        XCTAssertGreaterThan(CoverFlow.Metrics.spineProjection(depth: 26), 26 * cos(CoverFlow.sideAngle * .pi / 180))
+    }
+
+    /// Places the first right spine cleanly past the centre cover's right edge by `rightAir`.
+    func testFirstRightSpineClearsCentreCoverWithAir() {
+        let metrics = CoverFlow.Metrics.fitting(width: 393, height: 560, tallestAspect: 0.71, deepestBox: 0.13)
+        let centerRight = metrics.coverWidth / 2
+        let firstRightHinge = metrics.hingeX(steps: 1)
+        let firstRightSpineLeft = firstRightHinge - CoverFlow.Metrics.spineProjection(depth: metrics.boxDepth)
+        XCTAssertEqual(firstRightSpineLeft - centerRight, metrics.rightAir, accuracy: 1e-9)
+        XCTAssertGreaterThanOrEqual(metrics.rightAir, 2)
+    }
+
+    /// Places the first left hinge `firstLeftHingeGap` outside the centre cover's left edge with its spine visible inside a 393 pt screen.
+    func testFirstLeftCoverShowsInsidePhoneEdge() {
+        let metrics = CoverFlow.Metrics.fitting(width: 393, height: 560, tallestAspect: 0.71, deepestBox: 0.13)
+        let centerHinge = -metrics.coverWidth / 2
+        let firstLeftHinge = metrics.hingeX(steps: -1)
+        XCTAssertEqual(centerHinge - firstLeftHinge, metrics.firstLeftHingeGap, accuracy: 1e-9)
+        let spineLeftScreenX = 393 / 2 + firstLeftHinge - CoverFlow.Metrics.spineProjection(depth: metrics.boxDepth)
+        XCTAssertGreaterThan(spineLeftScreenX, 0)
+    }
+
+    /// Spaces covers past the first by `stackSpacing` on both sides while keeping the right stack balanced.
+    func testCoversPastTheFirstKeepStackSpacing() {
+        let metrics = CoverFlow.Metrics(coverWidth: 235, coverHeight: 331, boxDepth: 26)
+        XCTAssertEqual(metrics.hingeX(steps: -1) - metrics.hingeX(steps: -2), metrics.stackSpacing, accuracy: 1e-9)
+        XCTAssertEqual(metrics.hingeX(steps: -2) - metrics.hingeX(steps: -3), metrics.stackSpacing, accuracy: 1e-9)
+        XCTAssertEqual(metrics.hingeX(steps: 2) - metrics.hingeX(steps: 1), metrics.stackSpacing, accuracy: 1e-9)
+        XCTAssertEqual(metrics.hingeX(steps: 3) - metrics.hingeX(steps: 2), metrics.stackSpacing, accuracy: 1e-9)
+    }
+
+    /// Draws the middle cover flat, unshifted, and undimmed.
     func testMiddleCoverFacesFront() {
         let pose = CoverFlow.Metrics(coverSide: 200).pose(distance: 0)
         XCTAssertEqual(pose.rotation, 0)
@@ -240,9 +171,8 @@ final class CoverFlowTests: XCTestCase {
         XCTAssertEqual(pose.dimming, 0)
     }
 
+    /// Turns both side stacks to the same positive yaw angle like a fanned deck.
     func testAllSideCoversFaceRight() {
-        // Like a fanned deck: covers on both sides turn the same way, mirrored only in where
-        // they stand.
         let metrics = CoverFlow.Metrics(coverSide: 200)
         for fraction in [0.25, 0.5, 1, 3] {
             let right = metrics.pose(distance: metrics.step * fraction)
@@ -252,36 +182,8 @@ final class CoverFlowTests: XCTestCase {
         }
     }
 
-    func testCoversPastTheFirstKeepTheirAngleAndGap() {
-        let metrics = CoverFlow.Metrics(coverSide: 200)
-        func drawn(_ fraction: Double) -> Double {
-            let distance = metrics.step * fraction
-            return distance + metrics.pose(distance: distance).xShift
-        }
-        XCTAssertEqual(abs(metrics.pose(distance: metrics.step).rotation), CoverFlow.sideAngle)
-        XCTAssertEqual(metrics.pose(distance: -metrics.step * 3).rotation, CoverFlow.sideAngle)
-        // The first side covers stand at their gaps, the third two stack spacings further.
-        XCTAssertEqual(drawn(-1), -metrics.firstGap)
-        XCTAssertEqual(drawn(-3), -(metrics.firstGap + 2 * metrics.stackSpacing))
-        XCTAssertEqual(drawn(1), metrics.rightGap)
-        XCTAssertEqual(drawn(3), metrics.rightGap + 2 * metrics.stackSpacing)
-    }
-
-    func testCoversSlideInStepWithTheFinger() {
-        // No pause in the middle: between the middle and the first side spot a cover moves
-        // evenly with the drag.
-        let metrics = CoverFlow.Metrics(coverSide: 200)
-        for i in 1...9 {
-            let fraction = Double(i) / 10
-            let right = metrics.step * fraction, left = -right
-            XCTAssertEqual(left + metrics.pose(distance: left).xShift, -metrics.firstGap * fraction, accuracy: 1e-9)
-            XCTAssertEqual(right + metrics.pose(distance: right).xShift, metrics.rightGap * fraction, accuracy: 1e-9)
-        }
-    }
-
+    /// Eases rotation smoothly from zero to `sideAngle` without reversing.
     func testTurnEasesInAndOut() {
-        // The turn starts and ends gently (no snap as a cover leaves the middle or settles
-        // into a stack) and only ever grows away from the middle.
         let metrics = CoverFlow.Metrics(coverSide: 200)
         func turn(_ fraction: Double) -> Double { abs(metrics.pose(distance: metrics.step * fraction).rotation) }
         XCTAssertLessThan(turn(0.1), CoverFlow.sideAngle * 0.05)
@@ -296,62 +198,7 @@ final class CoverFlowTests: XCTestCase {
         }
     }
 
-    /// Rows to check: a tall portrait phone with PSP boxes, landscape with NES-shaped boxes
-    /// and the deepest (Atari 7800) boxes, and flat covers.
-    private var rows: [CoverFlow.Metrics] {
-        [CoverFlow.Metrics.fitting(width: 402, height: 560, tallestAspect: 0.56, deepestBox: 0.16),
-         CoverFlow.Metrics.fitting(width: 874, height: 280, tallestAspect: 0.69, deepestBox: 0.16),
-         CoverFlow.Metrics.fitting(width: 402, height: 560, tallestAspect: 0.69, deepestBox: 0.05),
-         CoverFlow.Metrics(coverSide: 200)]
-    }
-
-    private func tallest(_ metrics: CoverFlow.Metrics) -> CoverFlow.Box {
-        CoverFlow.Box(width: metrics.coverWidth, height: metrics.coverHeight, depth: metrics.boxDepth)
-    }
-
-    func testClosestMeasuresRowByRow() {
-        // Two slanted shapes whose nearest corners sit at different heights: the gap is
-        // measured along each row, not corner to corner.
-        let left: [(x: Double, y: Double)] = [(0, 0), (10, 0), (12, 10), (0, 10)]
-        let right: [(x: Double, y: Double)] = [(14, 0), (30, 0), (30, 10), (12.5, 10)]
-        XCTAssertEqual(CoverFlow.closest(left, right), 0.5, accuracy: 0.01)
-        XCTAssertEqual(CoverFlow.closest(left, [(20, 20), (30, 20), (30, 30)]), .infinity)
-        XCTAssertLessThan(CoverFlow.closest(left, [(5, 0), (30, 0), (30, 10), (5, 10)]), 0)
-    }
-
-    func testRightNeighbourStandsClearOfTheMiddleBox() {
-        // Close as it is, the right neighbour's front face passes in front of the middle box's
-        // right edge rather than through it.
-        for metrics in rows {
-            let stage = CoverFlow.Stage(metrics: metrics)
-            let width = metrics.coverWidth, depth = max(metrics.boxDepth, 1), height = metrics.coverHeight
-            let middle = stage.place(distance: 0, height: height, depth: depth)
-            let right = stage.place(distance: metrics.step, height: height, depth: depth)
-            let turn = CoverFlow.Stage.turn(yaw: right.yaw)
-            let a = CoverFlow.apply(turn, (-width / 2, 0, depth / 2))
-            let b = CoverFlow.apply(turn, (width / 2, 0, depth / 2))
-            let edge = middle.x + width / 2 * middle.scale
-            let t = (edge - (right.x + a.x)) / (b.x - a.x)
-            if t < 0 {
-                // Its nearest edge is wholly to the right of the middle box: nothing to meet.
-                XCTAssertGreaterThan(right.x + a.x, edge, "for \(width)")
-            } else {
-                let face = right.z + a.z + min(t, 1) * (b.z - a.z)
-                XCTAssertGreaterThan(face, middle.z + depth / 2 * middle.scale, "for \(width)")
-            }
-        }
-    }
-
-    func testLeftCoverStillShowsBesideTheMiddle() {
-        // Tucked under the middle cover, the first left box still shows a strip beside it.
-        for metrics in rows {
-            let middle = metrics.span(tallest(metrics), yaw: 0)
-            let flat = CoverFlow.Box(width: metrics.coverWidth, height: metrics.coverHeight, depth: 0)
-            let shows = middle.left - (-metrics.firstGap + metrics.span(flat, yaw: CoverFlow.sideAngle).left)
-            XCTAssertGreaterThan(shows, metrics.coverWidth * 0.08, "for \(metrics.coverWidth)")
-        }
-    }
-
+    /// Keeps cardboard cartridge boxes deeper than disc and card cases.
     func testCardboardBoxesAreDeeperThanCases() {
         for box in [SystemID.nes, .snes, .n64, .gba, .atari7800] {
             for disc in [SystemID.psp, .nds, .ps1] {
@@ -360,12 +207,48 @@ final class CoverFlowTests: XCTestCase {
         }
     }
 
-    func testCoversKeepOneDrawingOrder() {
-        // Later games on top, always: no two covers swap places mid-swipe.
-        XCTAssertLessThan(CoverFlow.layer(index: 0), CoverFlow.layer(index: 1))
-        XCTAssertLessThan(CoverFlow.layer(index: 9), CoverFlow.layer(index: 10))
+    /// Places the centred cover strictly on top with both stacks descending outward behind it.
+    func testCentredCoverAlwaysSitsOnTop() {
+        XCTAssertEqual(CoverFlow.layer(index: 5, centeredAt: 5), 0)
+        XCTAssertLessThan(CoverFlow.layer(index: 4, centeredAt: 5), CoverFlow.layer(index: 5, centeredAt: 5))
+        XCTAssertLessThan(CoverFlow.layer(index: 6, centeredAt: 5), CoverFlow.layer(index: 5, centeredAt: 5))
+        XCTAssertLessThan(CoverFlow.layer(index: 3, centeredAt: 5), CoverFlow.layer(index: 4, centeredAt: 5))
+        XCTAssertLessThan(CoverFlow.layer(index: 7, centeredAt: 5), CoverFlow.layer(index: 6, centeredAt: 5))
+        XCTAssertEqual(CoverFlow.layer(index: 4, centeredAt: 5), CoverFlow.layer(index: 6, centeredAt: 5))
     }
 
+    /// Gives the centre cover its full front width as its tap span and keeps side covers outside that band.
+    func testRestTapSpanProtectsCentreCover() {
+        let metrics = CoverFlow.Metrics(coverWidth: 235, coverHeight: 331, boxDepth: 26)
+        let center = metrics.restTapSpan(offset: 0)
+        XCTAssertEqual(center.left, -metrics.coverWidth / 2, accuracy: 1e-9)
+        XCTAssertEqual(center.right, metrics.coverWidth / 2, accuracy: 1e-9)
+        let left = metrics.restTapSpan(offset: -1)
+        XCTAssertLessThanOrEqual(-metrics.step + left.right, center.left + 1e-9)
+        let right = metrics.restTapSpan(offset: 1)
+        XCTAssertGreaterThanOrEqual(metrics.step + right.left, center.right - 1e-9)
+    }
+
+    /// Uses a cover's own spine depth for its tap span so shallow cases in a mixed library match their drawn edges.
+    func testRestTapSpanUsesCoverSpineDepthInMixedLibrary() {
+        let metrics = CoverFlow.Metrics.fitting(
+            width: 393,
+            height: 560,
+            tallestAspect: 0.71,
+            deepestBox: CoverFlow.boxDepth(.atari7800)
+        )
+        let ps1Depth = (metrics.coverWidth * CoverFlow.boxDepth(.ps1)).rounded()
+        let leftSpan = metrics.restTapSpan(offset: -1, spineDepth: ps1Depth)
+        let expectedLeftEdge = metrics.hingeX(steps: -1, spineDepth: ps1Depth) - CoverFlow.Metrics.spineProjection(depth: ps1Depth)
+        XCTAssertEqual(-metrics.step + leftSpan.left, expectedLeftEdge, accuracy: 1e-9)
+        let rightSpan = metrics.restTapSpan(offset: 1, spineDepth: ps1Depth)
+        let expectedRightEdge = metrics.hingeX(steps: 1, spineDepth: ps1Depth) + metrics.coverWidth * cos(CoverFlow.sideAngle * .pi / 180)
+        XCTAssertEqual(metrics.step + rightSpan.right, expectedRightEdge, accuracy: 1e-9)
+        XCTAssertGreaterThan(leftSpan.left, metrics.restTapSpan(offset: -1).left)
+        XCTAssertLessThan(rightSpan.right, metrics.restTapSpan(offset: 1).right)
+    }
+
+    /// Rounds horizontal scroll offsets to the nearest cover index and clamps to the list bounds.
     func testIndexForOffsetRoundsAndClamps() {
         let metrics = CoverFlow.Metrics(coverSide: 200)
         XCTAssertEqual(metrics.index(forOffset: 0, count: 10), 0)

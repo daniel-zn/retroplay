@@ -229,9 +229,6 @@ public struct PlayView: View {
         // Every edge, not just the bottom: in landscape the stick and D-pad sit by the edges, and a
         // far pull into an edge's gesture zone could hand the touch to iOS (the stick stopped).
         .defersSystemGestures(on: .all)
-        .toolbar(.hidden, for: .navigationBar)
-        // Also disables the edge swipe-back that used to fire from the D-pad.
-        .navigationBarBackButtonHidden(true)
         .task {
             casting.beginGame(title: game.displayName, aspect: CGFloat(system.screenAspect))
             session.onDismiss = { dismiss() }

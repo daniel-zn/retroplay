@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #if DEBUG
+import Darwin
 import SwiftUI
 import UIKit
 import RetroPlayCore
@@ -13,18 +14,28 @@ enum LibraryWorkProbe {
     static var library = 0
     static var coverFlow = 0
     static var carousel = 0
-    static var stage = 0
     /// Covers read from disk (and decoded) by the cover cache.
     static var coverReads = 0
     /// Covers read ahead of time off the main thread (`CoverArtImageCache.prefetch`).
     static var coverPrefetches = 0
-    /// Times Cover Flow's page was laid out again (for a new size).
-    static var pagePasses = 0
+
+    /// Process physical memory footprint in megabytes.
+    static var footprintMB: Int {
+        var info = task_vm_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
+        let result = withUnsafeMutablePointer(to: &info) { pointer in
+            pointer.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { rebound in
+                task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), rebound, &count)
+            }
+        }
+        guard result == KERN_SUCCESS else { return -1 }
+        return Int(info.phys_footprint / (1024 * 1024))
+    }
 
     static var summary: String {
         "frames=\(FramePacer.shared.frames) late=\(FramePacer.shared.late) library=\(library) "
-            + "coverFlow=\(coverFlow) carousel=\(carousel) stage=\(stage) coverReads=\(coverReads) coverPrefetches=\(coverPrefetches) "
-            + "gapSearches=\(CoverFlow.Metrics.gapSearches) pagePasses=\(pagePasses) "
+            + "coverFlow=\(coverFlow) carousel=\(carousel) coverReads=\(coverReads) coverPrefetches=\(coverPrefetches) "
+            + "memMB=\(footprintMB) "
             + "lostMS=\(Int(FramePacer.shared.lost * 1000)) \(Perf.summary)"
     }
 
