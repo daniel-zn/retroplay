@@ -39,26 +39,13 @@ struct LibraryCoverFlowView<Header: View>: View {
     @AppStorage(PlaySettingsKey.interfaceSounds) private var interfaceSounds = true
 
     @State private var scrollPosition = ScrollPosition(idType: UUID.self)
-    @State private var lastGeom: ScrollGeomState?
     @State private var pendingScrollID: UUID?
-    /// The cover index derived solely from the ScrollView's real horizontal offset.
-    @State private var scrolledIndex = 0
-    private var liveIndex: Int {
-        guard !games.isEmpty else { return 0 }
-        return min(max(0, scrolledIndex), games.count - 1)
-    }
-    @State private var scrollStepCount = 0
+    @State private var scroll = CoverFlowScrollState()
+    @State private var cachedBoxBounds: (tallestAspect: Double, deepest: Double) = (0.71 * 0.97, 0)
     @State private var settledID: UUID?
     @State private var listKey: ListKey?
     @State private var captionHeight: CGFloat = 0
     @State private var tickPlayer = CoverFlowTickPlayer()
-    @State private var scrollState = ScrollPhaseBox()
-
-    private struct ScrollGeomState: Equatable {
-        let index: Int
-        let leadingInset: Int
-        let contentWidth: Int
-    }
 
     private struct PendingScrollRequest: Equatable {
         let listKey: ListKey?
@@ -73,7 +60,13 @@ struct LibraryCoverFlowView<Header: View>: View {
     ) -> Bool {
         guard let geom, width > 0 else { return false }
         let expectedWidth = CGFloat(games.count) * CGFloat(metrics.step)
-        return abs(CGFloat(geom.leadingInset) - margin) <= 1
+        let expectedContainer = min(width, CGFloat(metrics.step))
+        // On landscape iPhones with horizontal safe-area insets, SwiftUI adds the safe-area
+        // inset on top of `.contentMargins(.horizontal, margin)`, so `leadingInset` equals
+        // `margin + safeAreaLeading` while staying symmetric.
+        return abs(CGFloat(geom.leadingInset) - CGFloat(geom.trailingInset)) <= 1
+            && CGFloat(geom.leadingInset) >= margin - 1
+            && abs(CGFloat(geom.containerWidth) - expectedContainer) <= 1
             && abs(CGFloat(geom.contentWidth) - expectedWidth) <= 1
     }
 
@@ -87,18 +80,13 @@ struct LibraryCoverFlowView<Header: View>: View {
         metrics: CoverFlow.Metrics
     ) -> Bool {
         guard let target = pendingScrollID,
-              scrollState.phase == .idle,
+              scroll.phase == .idle,
               layoutMatches(geom, width: width, margin: margin, metrics: metrics) else {
             return false
         }
         pendingScrollID = nil
         scrollPosition.scrollTo(id: target, anchor: .center)
         return true
-    }
-
-    @MainActor
-    private final class ScrollPhaseBox {
-        var phase: ScrollPhase = .idle
     }
 
     private struct TickAudioState: Equatable {
@@ -120,13 +108,13 @@ struct LibraryCoverFlowView<Header: View>: View {
 
     private var compactCaption: Bool { verticalSizeClass == .compact }
 
-    private var focusedGame: LibraryGame? {
-        guard !games.isEmpty else { return nil }
-        return games[min(liveIndex, games.count - 1)]
+    private func clampedIndex(_ raw: Int) -> Int {
+        guard !games.isEmpty else { return 0 }
+        return min(max(0, raw), games.count - 1)
     }
 
     /// Tallest cover aspect and deepest box across the systems present in `games`.
-    private var boxBounds: (tallestAspect: Double, deepest: Double) {
+    private func computeBoxBounds() -> (tallestAspect: Double, deepest: Double) {
         guard !games.isEmpty else { return (0.71 * 0.97, 0) }
         var seen = Set<SystemID>(minimumCapacity: SystemID.allCases.count)
         let allCount = SystemID.allCases.count
@@ -159,25 +147,9 @@ struct LibraryCoverFlowView<Header: View>: View {
         .scrollDisabled(true)
         .scrollClipDisabled()
         .background(RetroPlayTheme.canvas(for: colorScheme).ignoresSafeArea())
-        #if DEBUG
         .overlay(alignment: .bottomLeading) {
-            ZStack {
-                Rectangle()
-                    .fill(.white.opacity(0.02))
-                    .frame(width: 2, height: 2)
-                    .accessibilityElement()
-                    .accessibilityIdentifier("coverFlow.position")
-                    .accessibilityValue("\(liveIndex)")
-                Rectangle()
-                    .fill(.white.opacity(0.02))
-                    .frame(width: 2, height: 2)
-                    .accessibilityElement()
-                    .accessibilityIdentifier("coverFlow.feedback")
-                    .accessibilityValue("\(scrollStepCount)")
-            }
-            .allowsHitTesting(false)
+            CoverFlowFeedbackProbe(scroll: scroll, count: games.count)
         }
-        #endif
         .onChange(
             of: ListTrigger(
                 filter: filter,
@@ -187,9 +159,6 @@ struct LibraryCoverFlowView<Header: View>: View {
             initial: true
         ) { _, _ in
             listChanged(from: listKey, to: ListKey(filter: filter, ids: games.map(\.id)))
-        }
-        .onChange(of: liveIndex, initial: true) { _, index in
-            prefetchCovers(index, 8)
         }
         .onChange(of: navigator.event) { _, event in
             guard controllerNavigation, let event, event.context == .library else { return }
@@ -204,7 +173,6 @@ struct LibraryCoverFlowView<Header: View>: View {
         .onDisappear {
             tickPlayer.stopEngine()
         }
-        .sensoryFeedback(.selection, trigger: scrollStepCount)
     }
 
     private func content(size: CGSize) -> some View {
@@ -214,7 +182,7 @@ struct LibraryCoverFlowView<Header: View>: View {
         let captionBottom: CGFloat = landscape ? 10 : 16
         let verticalPadding = carouselTop + carouselBottom
         let room = max(40, size.height - captionHeight - verticalPadding)
-        let bounds = boxBounds
+        let bounds = listKey == nil ? computeBoxBounds() : cachedBoxBounds
         let fitMin = min(landscape ? 64.0 : 110.0, (room * bounds.tallestAspect).rounded(.down))
         let metrics = CoverFlow.Metrics.fitting(
             width: size.width,
@@ -233,9 +201,18 @@ struct LibraryCoverFlowView<Header: View>: View {
                     .padding(.top, carouselTop)
                     .padding(.bottom, carouselBottom)
                 VStack(spacing: 0) {
-                    captionRoom
+                    CoverFlowCaptionRoom(compact: compactCaption, colorScheme: colorScheme)
                         .fixedSize(horizontal: false, vertical: true)
-                        .overlay { caption }
+                        .overlay {
+                            CoverFlowCaption(
+                                games: games,
+                                scroll: scroll,
+                                lastPlayed: lastPlayed,
+                                missingGameIDs: missingGameIDs,
+                                compact: compactCaption,
+                                colorScheme: colorScheme
+                            )
+                        }
                         .padding(.horizontal, 24)
                         .padding(.bottom, captionBottom)
                         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { captionHeight = $0 }
@@ -256,10 +233,31 @@ struct LibraryCoverFlowView<Header: View>: View {
         return ScrollView(.horizontal) {
             LazyHStack(spacing: 0) {
                 ForEach(games) { game in
-                    carouselItem(game: game, metrics: metrics)
+                    Color.clear
+                        .frame(width: metrics.step, height: metrics.coverHeight)
+                        .id(game.id)
                 }
             }
             .scrollTargetLayout()
+            .overlay(alignment: .leading) {
+                CoverFlowStage(
+                    games: games,
+                    metrics: metrics,
+                    viewportWidth: width,
+                    scroll: scroll,
+                    artworkProvider: artworkProvider,
+                    artRevision: artRevision,
+                    lastPlayed: lastPlayed,
+                    missingGameIDs: missingGameIDs,
+                    voiceOverEnabled: voiceOverEnabled,
+                    reduceMotion: reduceMotion,
+                    prefetchCovers: prefetchCovers,
+                    onSelect: onSelect,
+                    onMove: { move(to: $0, animated: true) },
+                    onRequestDelete: onRequestDelete
+                )
+                .frame(width: CGFloat(games.count) * CGFloat(metrics.step), height: metrics.coverHeight, alignment: .leading)
+            }
         }
         .scrollIndicators(.hidden)
         .scrollDisabled(false)
@@ -268,22 +266,31 @@ struct LibraryCoverFlowView<Header: View>: View {
         .scrollTargetBehavior(.viewAligned)
         .scrollPosition($scrollPosition, anchor: .center)
         .onScrollGeometryChange(for: ScrollGeomState.self) { geometry in
-            let idx = metrics.index(
-                forOffset: geometry.contentOffset.x + geometry.contentInsets.leading,
-                count: games.count
-            )
+            let offset = geometry.contentOffset.x + geometry.contentInsets.leading
+            let s = metrics.step > 0 ? offset / metrics.step : 0
+            let anchor = min(max(Int(floor(s)), 0), max(0, games.count - 1))
             return ScrollGeomState(
-                index: idx,
+                index: metrics.index(forOffset: offset, count: games.count),
+                layerIndex: metrics.layerIndex(forOffset: offset, count: games.count),
+                windowAnchor: anchor,
                 leadingInset: Int(geometry.contentInsets.leading.rounded()),
+                trailingInset: Int(geometry.contentInsets.trailing.rounded()),
+                containerWidth: Int(geometry.containerSize.width.rounded()),
                 contentWidth: Int(geometry.contentSize.width.rounded())
             )
         } action: { _, state in
-            lastGeom = state
+            scroll.lastGeom = state
             // Wait until UIKit applies the current list's centering content margins and width
             // before scrolling, otherwise scrollTo resolves against stale insets and lands off.
             flushPendingScroll(geom: state, width: width, margin: margin, metrics: metrics)
-            if scrolledIndex != state.index {
-                scrolledIndex = state.index
+            if scroll.layerIndex != state.layerIndex {
+                scroll.layerIndex = state.layerIndex
+            }
+            if scroll.windowAnchor != state.windowAnchor {
+                scroll.windowAnchor = state.windowAnchor
+            }
+            if scroll.index != state.index {
+                scroll.index = state.index
                 coverStepped(to: state.index)
             }
         }
@@ -291,175 +298,23 @@ struct LibraryCoverFlowView<Header: View>: View {
             // Handles same-margin, same-count updates (such as Recently Played reordering)
             // where geometry does not change, after SwiftUI commits the updated ForEach.
             guard !Task.isCancelled else { return }
-            flushPendingScroll(geom: lastGeom, width: width, margin: margin, metrics: metrics)
+            flushPendingScroll(geom: scroll.lastGeom, width: width, margin: margin, metrics: metrics)
         }
         .onScrollPhaseChange { old, phase in
-            scrollState.phase = phase
+            scroll.phase = phase
             if phase == .interacting, old != .interacting {
                 pendingScrollID = nil
                 interactionStarted()
             }
             if phase == .idle {
-                if !flushPendingScroll(geom: lastGeom, width: width, margin: margin, metrics: metrics),
+                if !flushPendingScroll(geom: scroll.lastGeom, width: width, margin: margin, metrics: metrics),
                    pendingScrollID == nil,
                    old == .interacting || old == .decelerating {
-                    settle(at: liveIndex)
+                    settle(at: clampedIndex(scroll.index))
                 }
             }
         }
         .frame(width: width, height: metrics.coverHeight)
-    }
-
-    private func carouselItem(game: LibraryGame, metrics: CoverFlow.Metrics) -> some View {
-        let index = gameIndexByID?[game.id] ?? games.firstIndex(where: { $0.id == game.id }) ?? 0
-        let cover = artworkProvider(game)
-        let missing = missingGameIDs.contains(game.id)
-        let drawn = metrics.coverSize(aspect: Double(CoverArt.aspect(cover, game: game)))
-        let spineDepth = (metrics.coverWidth * CoverFlow.boxDepth(game.systemID)).rounded()
-        let canvas = max(drawn.width, metrics.coverHeight) * 1.15
-
-        let activate: () -> Void = {
-            if index == liveIndex || voiceOverEnabled {
-                onSelect(game)
-            } else {
-                move(to: index, animated: true)
-            }
-        }
-
-        let box = CoverFlowBox(
-            game: game,
-            cover: cover,
-            missing: missing,
-            boxWidth: drawn.width,
-            boxHeight: drawn.height,
-            slotHeight: metrics.coverHeight,
-            spineDepth: spineDepth,
-            canvasSize: canvas,
-            metrics: metrics,
-            reduceMotion: reduceMotion
-        )
-        .frame(width: metrics.step, height: metrics.coverHeight)
-        .contentShape(CoverFlowTapArea(span: metrics.restTapSpan(offset: index - liveIndex, spineDepth: spineDepth)))
-        // Use onTapGesture instead of Button so a vertical drag starting on the centre
-        // cover cancels instead of firing touchUpInside.
-        // Ignore taps while scrolling or decelerating so tapping a passing cover only stops it.
-        .onTapGesture {
-            guard scrollState.phase == .idle else { return }
-            activate()
-        }
-
-        return box
-            .id(game.id)
-            // Centre cover always strictly in front, including mid-scroll handoff.
-            .zIndex(CoverFlow.layer(index: index, centeredAt: liveIndex))
-            .accessibilityElement(children: .combine)
-            .accessibilityAddTraits(.isButton)
-            .accessibilityAction { activate() }
-            .accessibilityAction(named: Text("Play"), activate)
-            .libraryGameAccessibility(game, missing: missing, onRequestDelete: onRequestDelete)
-            .accessibilityValue(coverFlowLastPlayedText(lastPlayed[game.id]) ?? "")
-            .contextMenu {
-                libraryGameContextMenu(
-                    game,
-                    played: lastPlayed[game.id] != nil,
-                    onSelect: onSelect,
-                    onRequestDelete: onRequestDelete
-                )
-            } preview: {
-                CoverFlowPreview(game: game, cover: cover, missing: missing)
-                    .frame(width: drawn.width, height: drawn.height)
-                    .accessibilityHidden(true)
-                    .overlay {
-                        Rectangle().fill(.clear)
-                            .accessibilityElement()
-                            .accessibilityLabel(game.displayName)
-                            .accessibilityIdentifier("library.coverPreview")
-                    }
-            }
-    }
-
-    // MARK: Caption
-
-    private var caption: some View {
-        ZStack {
-            if let game = focusedGame {
-                captionBlock(
-                    title: game.displayName,
-                    system: game.systemID.displayName,
-                    detail: subtitle(game),
-                    systemColor: RetroPlayTheme.systemTint(game.systemID),
-                    detailColor: missingGameIDs.contains(game.id)
-                        ? Color.orange
-                        : RetroPlayTheme.secondaryText(for: colorScheme),
-                    reservesSpace: false
-                )
-                .id(game.id)
-                .transition(.opacity)
-            }
-        }
-        .frame(maxWidth: 560)
-        .animation(.easeOut(duration: 0.18), value: focusedGame?.id)
-        .accessibilityHidden(!Self.captionAccessibleForTests)
-        .accessibilityIdentifier("coverFlow.caption")
-    }
-
-    /// Reserved space sharing the exact fonts and spacing of `caption` so covers never jump
-    /// and the caption stays clear of the covers and bottom bar at every Dynamic Type size.
-    private var captionRoom: some View {
-        captionBlock(
-            title: " ",
-            system: " ",
-            detail: " ",
-            systemColor: .clear,
-            detailColor: .clear,
-            reservesSpace: true
-        )
-        .hidden()
-    }
-
-    private func captionBlock(
-        title: String,
-        system: String,
-        detail: String,
-        systemColor: Color,
-        detailColor: Color,
-        reservesSpace: Bool
-    ) -> some View {
-        VStack(spacing: compactCaption ? 4 : 10) {
-            Text(verbatim: title)
-                .font(RetroPlayFont.titleFace(compactCaption ? .headline : .title3))
-                .foregroundStyle(RetroPlayTheme.primaryText(for: colorScheme))
-                .multilineTextAlignment(.center)
-                .lineSpacing(0)
-                .lineLimit(compactCaption ? 1 : 2, reservesSpace: reservesSpace)
-                .truncationMode(.tail)
-                .captionGlitch(title, enabled: !reservesSpace)
-            HStack(spacing: 8) {
-                Text(verbatim: system)
-                    .foregroundStyle(systemColor)
-                Text("·")
-                    .foregroundStyle(RetroPlayTheme.secondaryText(for: colorScheme))
-                Text(verbatim: detail)
-                    .foregroundStyle(detailColor)
-            }
-            .font(RetroPlayFont.subheadline)
-            .lineLimit(1)
-            .minimumScaleFactor(0.6)
-        }
-        .frame(maxWidth: 560)
-    }
-
-    private static var captionAccessibleForTests: Bool {
-        #if DEBUG
-        UserDefaults.standard.bool(forKey: "RetroPlayTestCaptionAccessible")
-        #else
-        false
-        #endif
-    }
-
-    private func subtitle(_ game: LibraryGame) -> String {
-        if missingGameIDs.contains(game.id) { return "File missing" }
-        return coverFlowLastPlayedText(lastPlayed[game.id]) ?? "Not played yet"
     }
 
     // MARK: Focus
@@ -493,6 +348,7 @@ struct LibraryCoverFlowView<Header: View>: View {
 
     private func listChanged(from old: ListKey?, to new: ListKey) {
         listKey = new
+        cachedBoxBounds = computeBoxBounds()
         let sameFilter = old?.filter == new.filter
         let target = CoverFlow.focus(
             in: new.ids,
@@ -503,14 +359,17 @@ struct LibraryCoverFlowView<Header: View>: View {
         guard let target, let index = new.ids.firstIndex(of: target) else {
             scrollPosition = ScrollPosition(idType: UUID.self)
             settledID = nil
-            scrolledIndex = 0
-            lastGeom = nil
+            scroll.index = 0
+            scroll.layerIndex = 0
+            scroll.windowAnchor = 0
+            scroll.lastGeom = nil
             pendingScrollID = nil
             tickPlayer.reset(to: nil)
             return
         }
-        // `liveIndex` is derived solely from the ScrollView's real offset (clamped to bounds),
-        // so caption, layering, tap, and controller A always agree with the centred cover.
+        // `scroll.index`, `scroll.layerIndex`, and `scroll.windowAnchor` are derived solely
+        // from the ScrollView's real offset so caption, layering, tap, and controller A always
+        // agree with the centred cover.
         tickPlayer.reset(to: index)
         move(to: index, animated: false)
     }
@@ -520,15 +379,15 @@ struct LibraryCoverFlowView<Header: View>: View {
     }
 
     private func coverStepped(to index: Int) {
-        guard scrollState.phase != .idle else { return }
-        scrollStepCount += 1
+        guard scroll.phase != .idle else { return }
+        scroll.scrollStepCount += 1
         tickPlayer.indexChanged(to: index)
     }
 
     /// D-pad / stick left and right move a cover; A plays the middle one.
     private func handle(_ command: ControllerNavCommand) {
         guard !games.isEmpty else { return }
-        let current = min(max(0, liveIndex), games.count - 1)
+        let current = clampedIndex(scroll.index)
         switch command {
         case .left: move(to: max(0, current - 1), animated: true)
         case .right: move(to: min(games.count - 1, current + 1), animated: true)
@@ -538,6 +397,310 @@ struct LibraryCoverFlowView<Header: View>: View {
     }
 }
 
+private struct ScrollGeomState: Equatable {
+    let index: Int
+    let layerIndex: Int
+    let windowAnchor: Int
+    let leadingInset: Int
+    let trailingInset: Int
+    let containerWidth: Int
+    let contentWidth: Int
+}
+
+/// Observable scroll state isolated from `LibraryCoverFlowView.body` so crossing a cover
+/// updates only the caption, layer order, tap area, feedback, and visible window.
+@MainActor
+@Observable
+private final class CoverFlowScrollState {
+    var index = 0
+    var layerIndex = 0
+    var windowAnchor = 0
+    var scrollStepCount = 0
+    var phase: ScrollPhase = .idle
+    @ObservationIgnored var lastGeom: ScrollGeomState?
+}
+
+/// Keeps only the covers that can touch the viewport mounted (with a small buffer on each side
+/// for fast flicks and rubber-banding), decoupled from `LazyHStack` slot culling.
+private struct CoverFlowStage: View {
+    let games: [LibraryGame]
+    let metrics: CoverFlow.Metrics
+    let viewportWidth: CGFloat
+    let scroll: CoverFlowScrollState
+    let artworkProvider: (LibraryGame) -> CoverArt?
+    let artRevision: Int
+    let lastPlayed: [UUID: Date]
+    let missingGameIDs: Set<UUID>
+    let voiceOverEnabled: Bool
+    let reduceMotion: Bool
+    let prefetchCovers: (_ index: Int, _ reach: Int) -> Void
+    let onSelect: (LibraryGame) -> Void
+    let onMove: (Int) -> Void
+    let onRequestDelete: ((LibraryGame) -> Void)?
+
+    var body: some View {
+        let reach = metrics.visibleReach(viewportWidth: Double(viewportWidth))
+        let prefetchReach = max(reach.left, reach.right) + 6
+        let anchor = games.isEmpty ? 0 : min(max(0, scroll.windowAnchor), games.count - 1)
+        let start = max(0, anchor - reach.left - 3)
+        let end = games.isEmpty ? -1 : min(games.count - 1, anchor + reach.right + 3)
+
+        ZStack(alignment: .leading) {
+            if start <= end {
+                ForEach(Array(zip(start...end, games[start...end])), id: \.1.id) { index, game in
+                    let cover = artworkProvider(game)
+                    let missing = missingGameIDs.contains(game.id)
+                    let drawn = metrics.coverSize(aspect: Double(CoverArt.aspect(cover, game: game)))
+                    let spineDepth = (metrics.coverWidth * CoverFlow.boxDepth(game.systemID)).rounded()
+                    let canvas = max(drawn.width, metrics.coverHeight) * 1.15
+                    CoverFlowLayerSlot(
+                        index: index,
+                        game: game,
+                        cover: cover,
+                        missing: missing,
+                        drawn: drawn,
+                        spineDepth: spineDepth,
+                        canvas: canvas,
+                        metrics: metrics,
+                        scroll: scroll,
+                        lastPlayedText: coverFlowLastPlayedText(lastPlayed[game.id]),
+                        voiceOverEnabled: voiceOverEnabled,
+                        reduceMotion: reduceMotion,
+                        onSelect: onSelect,
+                        onMove: onMove,
+                        onRequestDelete: onRequestDelete
+                    )
+                    .offset(x: CGFloat(index) * CGFloat(metrics.step))
+                    .zIndex(CoverFlow.layer(index: index, centeredAt: scroll.layerIndex))
+                }
+            }
+        }
+        .onChange(of: scroll.windowAnchor, initial: true) { _, newAnchor in
+            guard !games.isEmpty else { return }
+            prefetchCovers(min(max(0, newAnchor), games.count - 1), prefetchReach)
+        }
+    }
+}
+
+/// Applies the scroll-driven layer order and tap shape around an `Equatable` `CoverFlowBox` so
+/// crossing a cover never re-evaluates the box's artwork, spine, or bezel layout.
+private struct CoverFlowLayerSlot: View {
+    let index: Int
+    let game: LibraryGame
+    let cover: CoverArt?
+    let missing: Bool
+    let drawn: (width: Double, height: Double)
+    let spineDepth: Double
+    let canvas: Double
+    let metrics: CoverFlow.Metrics
+    let scroll: CoverFlowScrollState
+    let lastPlayedText: String?
+    let voiceOverEnabled: Bool
+    let reduceMotion: Bool
+    let onSelect: (LibraryGame) -> Void
+    let onMove: (Int) -> Void
+    let onRequestDelete: ((LibraryGame) -> Void)?
+
+    var body: some View {
+        let activate: () -> Void = {
+            if index == scroll.index || voiceOverEnabled {
+                onSelect(game)
+            } else {
+                onMove(index)
+            }
+        }
+
+        CoverFlowBox(
+            game: game,
+            cover: cover,
+            missing: missing,
+            boxWidth: drawn.width,
+            boxHeight: drawn.height,
+            slotHeight: metrics.coverHeight,
+            spineDepth: spineDepth,
+            canvasSize: canvas,
+            metrics: metrics,
+            reduceMotion: reduceMotion
+        )
+        .equatable()
+        .frame(width: metrics.step, height: metrics.coverHeight)
+        .contentShape(CoverFlowTapArea(span: metrics.restTapSpan(offset: index - scroll.index, spineDepth: spineDepth)))
+        // Use onTapGesture instead of Button so a vertical drag starting on the centre
+        // cover cancels instead of firing touchUpInside.
+        // Ignore taps while scrolling or decelerating so tapping a passing cover only stops it.
+        .onTapGesture {
+            guard scroll.phase == .idle else { return }
+            activate()
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction { activate() }
+        .accessibilityAction(named: Text("Play"), activate)
+        .libraryGameAccessibility(game, missing: missing, onRequestDelete: onRequestDelete)
+        .accessibilityValue(lastPlayedText ?? "")
+        .contextMenu {
+            libraryGameContextMenu(
+                game,
+                played: lastPlayedText != nil,
+                onSelect: onSelect,
+                onRequestDelete: onRequestDelete
+            )
+        } preview: {
+            CoverFlowPreview(game: game, cover: cover, missing: missing)
+                .frame(width: drawn.width, height: drawn.height)
+                .accessibilityHidden(true)
+                .overlay {
+                    Rectangle().fill(.clear)
+                        .accessibilityElement()
+                        .accessibilityLabel(game.displayName)
+                        .accessibilityIdentifier("library.coverPreview")
+                }
+        }
+    }
+}
+
+/// Hosts selection haptics and debug position probes without subscribing `LibraryCoverFlowView`
+/// to per-cover scroll updates.
+private struct CoverFlowFeedbackProbe: View {
+    let scroll: CoverFlowScrollState
+    let count: Int
+
+    var body: some View {
+        #if DEBUG
+        let liveIndex = count == 0 ? 0 : min(max(0, scroll.index), count - 1)
+        ZStack {
+            Rectangle()
+                .fill(.white.opacity(0.02))
+                .frame(width: 2, height: 2)
+                .accessibilityElement()
+                .accessibilityIdentifier("coverFlow.position")
+                .accessibilityValue("\(liveIndex)")
+            Rectangle()
+                .fill(.white.opacity(0.02))
+                .frame(width: 2, height: 2)
+                .accessibilityElement()
+                .accessibilityIdentifier("coverFlow.feedback")
+                .accessibilityValue("\(scroll.scrollStepCount)")
+        }
+        .allowsHitTesting(false)
+        .sensoryFeedback(.selection, trigger: scroll.scrollStepCount)
+        #else
+        Color.clear
+            .frame(width: 0, height: 0)
+            .allowsHitTesting(false)
+            .sensoryFeedback(.selection, trigger: scroll.scrollStepCount)
+        #endif
+    }
+}
+
+/// Caption for the centred game: updates directly in place while scrolling (no overlapping
+/// cross-fades or restarted glitch tasks) and runs the title glitch once settled.
+private struct CoverFlowCaption: View {
+    let games: [LibraryGame]
+    let scroll: CoverFlowScrollState
+    let lastPlayed: [UUID: Date]
+    let missingGameIDs: Set<UUID>
+    let compact: Bool
+    let colorScheme: ColorScheme
+
+    private var focusedGame: LibraryGame? {
+        guard !games.isEmpty else { return nil }
+        return games[min(max(0, scroll.index), games.count - 1)]
+    }
+
+    var body: some View {
+        let settled = scroll.phase == .idle
+        ZStack {
+            if let game = focusedGame {
+                coverFlowCaptionBlock(
+                    title: game.displayName,
+                    system: game.systemID.displayName,
+                    detail: missingGameIDs.contains(game.id)
+                        ? "File missing"
+                        : (coverFlowLastPlayedText(lastPlayed[game.id]) ?? "Not played yet"),
+                    systemColor: RetroPlayTheme.systemTint(game.systemID),
+                    detailColor: missingGameIDs.contains(game.id)
+                        ? Color.orange
+                        : RetroPlayTheme.secondaryText(for: colorScheme),
+                    compact: compact,
+                    colorScheme: colorScheme,
+                    reservesSpace: false,
+                    glitch: settled
+                )
+            }
+        }
+        .frame(maxWidth: 560)
+        .accessibilityHidden(!Self.captionAccessibleForTests)
+        .accessibilityIdentifier("coverFlow.caption")
+    }
+
+    private static var captionAccessibleForTests: Bool {
+        #if DEBUG
+        UserDefaults.standard.bool(forKey: "RetroPlayTestCaptionAccessible")
+        #else
+        false
+        #endif
+    }
+}
+
+/// Reserved space sharing the exact fonts and spacing of `CoverFlowCaption` so covers never
+/// jump and the caption stays clear of the covers and bottom bar at every Dynamic Type size.
+private struct CoverFlowCaptionRoom: View {
+    let compact: Bool
+    let colorScheme: ColorScheme
+
+    var body: some View {
+        coverFlowCaptionBlock(
+            title: " ",
+            system: " ",
+            detail: " ",
+            systemColor: .clear,
+            detailColor: .clear,
+            compact: compact,
+            colorScheme: colorScheme,
+            reservesSpace: true,
+            glitch: false
+        )
+        .hidden()
+    }
+}
+
+@MainActor
+private func coverFlowCaptionBlock(
+    title: String,
+    system: String,
+    detail: String,
+    systemColor: Color,
+    detailColor: Color,
+    compact: Bool,
+    colorScheme: ColorScheme,
+    reservesSpace: Bool,
+    glitch: Bool
+) -> some View {
+    VStack(spacing: compact ? 4 : 10) {
+        Text(verbatim: title)
+            .font(RetroPlayFont.titleFace(compact ? .headline : .title3))
+            .foregroundStyle(RetroPlayTheme.primaryText(for: colorScheme))
+            .multilineTextAlignment(.center)
+            .lineSpacing(0)
+            .lineLimit(compact ? 1 : 2, reservesSpace: reservesSpace)
+            .truncationMode(.tail)
+            .captionGlitch(title, enabled: glitch)
+        HStack(spacing: 8) {
+            Text(verbatim: system)
+                .foregroundStyle(systemColor)
+            Text("·")
+                .foregroundStyle(RetroPlayTheme.secondaryText(for: colorScheme))
+            Text(verbatim: detail)
+                .foregroundStyle(detailColor)
+        }
+        .font(RetroPlayFont.subheadline)
+        .lineLimit(1)
+        .minimumScaleFactor(0.6)
+    }
+    .frame(maxWidth: 560)
+}
+
 private func coverFlowLastPlayedText(_ date: Date?) -> String? {
     date.map { "Played " + $0.formatted(.relative(presentation: .named, unitsStyle: .abbreviated)) }
 }
@@ -545,7 +708,7 @@ private func coverFlowLastPlayedText(_ date: Date?) -> String? {
 /// Pure SwiftUI hinged 3D retail box: front cover (with system case bezel) and left
 /// `PackageSpine` joined at their shared hinge inside one square canvas so both faces share
 /// the exact same perspective vanishing point. Pitch is flat (0°).
-private struct CoverFlowBox: View {
+private struct CoverFlowBox: View, Equatable {
     let game: LibraryGame
     let cover: CoverArt?
     let missing: Bool
@@ -556,6 +719,20 @@ private struct CoverFlowBox: View {
     let canvasSize: CGFloat
     let metrics: CoverFlow.Metrics
     let reduceMotion: Bool
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.game.id == rhs.game.id
+            && lhs.cover?.image === rhs.cover?.image
+            && lhs.cover?.isBoxArt == rhs.cover?.isBoxArt
+            && lhs.missing == rhs.missing
+            && lhs.boxWidth == rhs.boxWidth
+            && lhs.boxHeight == rhs.boxHeight
+            && lhs.slotHeight == rhs.slotHeight
+            && lhs.spineDepth == rhs.spineDepth
+            && lhs.canvasSize == rhs.canvasSize
+            && lhs.metrics == rhs.metrics
+            && lhs.reduceMotion == rhs.reduceMotion
+    }
 
     nonisolated private static func pose(
         metrics: CoverFlow.Metrics,
@@ -569,6 +746,9 @@ private struct CoverFlowBox: View {
     }
 
     var body: some View {
+        #if DEBUG
+        let _ = LibraryWorkProbe.coverBoxes += 1
+        #endif
         let metrics = self.metrics
         let spineDepth = self.spineDepth
         let fallbackWidth = self.canvasSize
@@ -581,37 +761,46 @@ private struct CoverFlowBox: View {
         let innerRadius = max(bezel * 0.4, 2)
         let hingeAnchor = UnitPoint(x: 0.5 - (boxWidth * 0.5) / canvasSize, y: 0.5)
         let yBottomShift = (slotHeight - boxHeight) * 0.5
+        let spineFront = min(bezel, spineDepth * 0.5)
+        let spineBack = min(bezel * 0.6, spineDepth * 0.3)
 
         ZStack {
-            // Front face with retail case bezel.
-            GameArtworkView(
-                game: game,
-                artwork: cover?.image,
-                isBoxArt: cover?.isBoxArt ?? false,
-                cornerRadius: innerRadius,
-                labelTitleSize: 16
-            )
-            .padding(bezel)
-            .background {
-                RoundedRectangle(cornerRadius: bezel, style: .continuous)
-                    .fill(outerColor)
+            // Front face with retail case bezel; dim with an alpha-blended tint layer instead of
+            // `.brightness`, which forces an offscreen filter pass per face on every frame.
+            ZStack {
+                GameArtworkView(
+                    game: game,
+                    artwork: cover?.image,
+                    isBoxArt: cover?.isBoxArt ?? false,
+                    cornerRadius: innerRadius,
+                    labelTitleSize: 16
+                )
+                .padding(bezel)
+                .background {
+                    RoundedRectangle(cornerRadius: bezel, style: .continuous)
+                        .fill(outerColor)
+                }
+                .overlay(alignment: .topTrailing) {
+                    if missing {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.system(size: 18, weight: .semibold))
+                            .foregroundStyle(.white, .orange)
+                            .padding(bezel + 6)
+                    }
+                }
+                Color.black
+                    .clipShape(RoundedRectangle(cornerRadius: bezel, style: .continuous))
+                    .visualEffect { content, proxy in
+                        content.opacity(Self.pose(metrics: metrics, spineDepth: spineDepth, fallbackWidth: fallbackWidth, proxy: proxy).dimming)
+                    }
             }
             .opacity(missing ? 0.45 : 1)
-            .overlay(alignment: .topTrailing) {
-                if missing {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .font(.system(size: 18, weight: .semibold))
-                        .foregroundStyle(.white, .orange)
-                        .padding(bezel + 6)
-                }
-            }
             .frame(width: boxWidth, height: boxHeight)
             .frame(width: canvasSize, height: canvasSize)
             .visualEffect { content, proxy in
                 let pose = Self.pose(metrics: metrics, spineDepth: spineDepth, fallbackWidth: fallbackWidth, proxy: proxy)
                 let angle = reduceMotion ? 0 : pose.rotation
                 return content
-                    .brightness(-pose.dimming)
                     .rotation3DEffect(
                         .degrees(angle),
                         axis: (x: 0, y: 1, z: 0),
@@ -622,21 +811,36 @@ private struct CoverFlowBox: View {
 
             if !reduceMotion {
                 // Left spine face joined at the exact same hinge and vanishing point.
-                PackageSpine(
-                    system: game.systemID,
-                    title: game.displayName,
-                    cover: cover,
-                    cornerRadius: bezel
-                )
+                ZStack {
+                    PackageSpine(
+                        system: game.systemID,
+                        title: game.displayName,
+                        cover: cover,
+                        cornerRadius: bezel
+                    )
+                    .frame(width: spineDepth, height: boxHeight)
+                    .offset(x: -(boxWidth + spineDepth) * 0.5)
+                    .frame(width: canvasSize, height: canvasSize)
+                    Color.black
+                        .clipShape(UnevenRoundedRectangle(
+                            topLeadingRadius: spineBack,
+                            bottomLeadingRadius: spineBack,
+                            bottomTrailingRadius: spineFront,
+                            topTrailingRadius: spineFront,
+                            style: .continuous
+                        ))
+                        .frame(width: spineDepth, height: boxHeight)
+                        .offset(x: -(boxWidth + spineDepth) * 0.5)
+                        .frame(width: canvasSize, height: canvasSize)
+                        .visualEffect { content, proxy in
+                            content.opacity(Self.pose(metrics: metrics, spineDepth: spineDepth, fallbackWidth: fallbackWidth, proxy: proxy).dimming)
+                        }
+                }
                 .opacity(missing ? 0.45 : 1)
-                .frame(width: spineDepth, height: boxHeight)
-                .offset(x: -(boxWidth + spineDepth) * 0.5)
-                .frame(width: canvasSize, height: canvasSize)
                 .visualEffect { content, proxy in
                     let pose = Self.pose(metrics: metrics, spineDepth: spineDepth, fallbackWidth: fallbackWidth, proxy: proxy)
                     return content
                         .opacity(pose.rotation > 0.5 ? 1 : 0)
-                        .brightness(-pose.dimming)
                         .rotation3DEffect(
                             .degrees(pose.rotation - 90.0),
                             axis: (x: 0, y: 1, z: 0),

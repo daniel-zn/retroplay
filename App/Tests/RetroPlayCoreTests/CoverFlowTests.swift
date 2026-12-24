@@ -258,4 +258,134 @@ final class CoverFlowTests: XCTestCase {
         XCTAssertEqual(metrics.index(forOffset: metrics.step * 40, count: 10), 9)
         XCTAssertEqual(metrics.index(forOffset: 100, count: 0), 0)
     }
+
+    // MARK: Smoothness invariants
+
+    /// Ensures position, rotation, and dimming change continuously without sudden speed jumps
+    /// every 0.5 pt across portrait, landscape, mixed cover shapes, and depths.
+    func testPoseSpeedIsContinuousEveryHalfPoint() {
+        let rows: [(name: String, metrics: CoverFlow.Metrics)] = [
+            ("393 portrait GBA", CoverFlow.Metrics.fitting(width: 393, height: 560, tallestAspect: 0.71, deepestBox: CoverFlow.boxDepth(.gba))),
+            ("440 portrait ProMax", CoverFlow.Metrics.fitting(width: 440, height: 620, tallestAspect: 0.71, deepestBox: CoverFlow.boxDepth(.gba))),
+            ("852 landscape GBA", CoverFlow.Metrics.fitting(width: 852, height: 210, tallestAspect: 0.71, deepestBox: CoverFlow.boxDepth(.gba), minimum: 64)),
+            ("852 landscape PSP", CoverFlow.Metrics.fitting(width: 852, height: 210, tallestAspect: 0.58, deepestBox: CoverFlow.boxDepth(.psp), minimum: 64)),
+            ("956 landscape mixed", CoverFlow.Metrics.fitting(width: 956, height: 260, tallestAspect: 0.58, deepestBox: CoverFlow.boxDepth(.atari7800), minimum: 64)),
+            ("1024 iPad wide", CoverFlow.Metrics.fitting(width: 1024, height: 600, tallestAspect: 1.37, deepestBox: CoverFlow.boxDepth(.ps1))),
+        ]
+        let dx = 0.5
+        for (name, m) in rows {
+            for depthRatio in [CoverFlow.boxDepth(.ps1), CoverFlow.boxDepth(.gba), CoverFlow.boxDepth(.atari7800)] {
+                let depth = (m.coverWidth * depthRatio).rounded()
+                let span = 4.5 * m.step
+                let count = Int((2 * span) / dx)
+                var prevXSpeed: Double?
+                var prevRotSpeed: Double?
+                var prevDimSpeed: Double?
+                var prevHinge = -Double.infinity
+                for i in 0..<count {
+                    let d0 = -span + Double(i) * dx
+                    let d1 = d0 + dx
+                    let p0 = m.pose(distance: d0, spineDepth: depth)
+                    let p1 = m.pose(distance: d1, spineDepth: depth)
+                    let h0 = d0 + p0.xShift
+                    let h1 = d1 + p1.xShift
+                    XCTAssertGreaterThan(h1, h0, "\(name) d=\(depthRatio) at \(d0): non-monotonic hinge")
+                    prevHinge = h1
+                    let xSpeed = (h1 - h0) / dx
+                    let rotSpeed = (p1.rotation - p0.rotation) / dx
+                    let dimSpeed = (p1.dimming - p0.dimming) / dx
+                    if let px = prevXSpeed {
+                        // Continuous first derivative: over 0.5 pt, speed changes gently (< 0.15 pt/pt).
+                        XCTAssertLessThan(abs(xSpeed - px), 0.15, "\(name) d=\(depthRatio) at \(d0): xSpeed jumped \(px) -> \(xSpeed)")
+                    }
+                    if let pr = prevRotSpeed {
+                        XCTAssertLessThan(abs(rotSpeed - pr), 0.15, "\(name) d=\(depthRatio) at \(d0): rotSpeed jumped \(pr) -> \(rotSpeed)")
+                    }
+                    if let pd = prevDimSpeed {
+                        XCTAssertLessThan(abs(dimSpeed - pd), 0.005, "\(name) d=\(depthRatio) at \(d0): dimSpeed jumped \(pd) -> \(dimSpeed)")
+                    }
+                    prevXSpeed = xSpeed
+                    prevRotSpeed = rotSpeed
+                    prevDimSpeed = dimSpeed
+                }
+                _ = prevHinge
+            }
+        }
+    }
+
+    /// Adjacent covers must not visibly overlap at the distance where their layer order swaps.
+    func testLayerOrderNeverFlipsWhileOverlapping() {
+        let rows: [(name: String, width: Double, height: Double, aspect: Double, minW: Double)] = [
+            ("393 portrait", 393, 560, 0.71, 110),
+            ("440 portrait", 440, 620, 0.71, 110),
+            ("852 landscape GBA", 852, 210, 0.71, 64),
+            ("852 landscape PSP", 852, 210, 0.58, 64),
+            ("956 landscape wide", 956, 260, 1.37, 64),
+        ]
+        let depths = [CoverFlow.boxDepth(.ps1), CoverFlow.boxDepth(.nds), CoverFlow.boxDepth(.gba), CoverFlow.boxDepth(.atari7800)]
+        for row in rows {
+            let m = CoverFlow.Metrics.fitting(width: row.width, height: row.height, tallestAspect: row.aspect, deepestBox: CoverFlow.boxDepth(.atari7800), minimum: row.minW)
+            for da in depths {
+                let depthA = (m.coverWidth * da).rounded()
+                for db in depths {
+                    let depthB = (m.coverWidth * db).rounded()
+                    var prevOrder: Bool?
+                    let dx = 0.5
+                    let steps = Int((m.step * 2) / dx)
+                    for i in 0...steps {
+                        let offset = Double(i) * dx
+                        // Evaluate cover 0 vs cover 1 around offset in [0, 2 * step].
+                        let centered = m.layerIndex(forOffset: offset, count: 4)
+                        let aInFront = CoverFlow.layer(index: 0, centeredAt: centered) > CoverFlow.layer(index: 1, centeredAt: centered)
+                        if let prev = prevOrder, prev != aInFront {
+                            let dA = -offset
+                            let dB = m.step - offset
+                            let pA = m.pose(distance: dA, spineDepth: depthA)
+                            let pB = m.pose(distance: dB, spineDepth: depthB)
+                            let hA = m.hingeX(steps: dA / m.step, spineDepth: depthA)
+                            let hB = m.hingeX(steps: dB / m.step, spineDepth: depthB)
+                            let rightA = hA + m.coverWidth * cos(pA.rotation * .pi / 180)
+                            let leftB = hB - depthB * sin(pB.rotation * .pi / 180)
+                            XCTAssertLessThanOrEqual(rightA, leftB + 0.01,
+                                "\(row.name) (\(da),\(db)): layer flipped at offset=\(offset) while overlapping by \(rightA - leftB) pt")
+                        }
+                        prevOrder = aInFront
+                    }
+                }
+            }
+        }
+    }
+
+    /// Every cover with drawn pixels inside the viewport stays inside `visibleReach(viewportWidth:)`,
+    /// keeping the live cover count bounded regardless of library size.
+    func testVisibleReachCoversEveryOnScreenPixel() {
+        let rows: [(name: String, width: Double, height: Double, aspect: Double, minW: Double)] = [
+            ("393 portrait GBA", 393, 560, 0.71, 110),
+            ("440 portrait ProMax", 440, 620, 0.71, 110),
+            ("852 landscape GBA", 852, 210, 0.71, 64),
+            ("852 landscape PSP", 852, 210, 0.58, 64),
+            ("956 landscape ProMax", 956, 260, 0.71, 64),
+            ("1024 iPad GBA", 1024, 600, 0.71, 110),
+        ]
+        for row in rows {
+            let m = CoverFlow.Metrics.fitting(width: row.width, height: row.height, tallestAspect: row.aspect, deepestBox: CoverFlow.boxDepth(.atari7800), minimum: row.minW)
+            let reach = m.visibleReach(viewportWidth: row.width)
+            let half = row.width / 2
+            // One step beyond the reach on both sides must be strictly off screen for any sub-step offset.
+            for sub in [0.0, 0.5, 0.99] {
+                let leftT = -Double(reach.left) - sub
+                let leftHinge = m.hingeX(steps: leftT)
+                let leftFrontRight = leftHinge + m.coverWidth * cos(CoverFlow.sideAngle * .pi / 180)
+                XCTAssertLessThanOrEqual(leftFrontRight, -half,
+                    "\(row.name): left cover at t=\(leftT) still drawn up to \(leftFrontRight) (screen \(-half)) beyond reach \(reach.left)")
+                let rightT = Double(reach.right) + sub
+                let rightHinge = m.hingeX(steps: rightT)
+                let rightSpineLeft = rightHinge - CoverFlow.Metrics.spineProjection(depth: m.boxDepth)
+                XCTAssertGreaterThanOrEqual(rightSpineLeft, half,
+                    "\(row.name): right cover at t=\(rightT) still drawn from \(rightSpineLeft) (screen \(half)) beyond reach \(reach.right)")
+            }
+            // Reach stays bounded for large libraries (never keeps hundreds of covers alive).
+            XCTAssertLessThanOrEqual(reach.left + reach.right + 1, 40, "\(row.name): reach too wide \(reach)")
+        }
+    }
 }

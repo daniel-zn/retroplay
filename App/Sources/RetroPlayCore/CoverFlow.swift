@@ -50,20 +50,34 @@ public enum CoverFlow {
             depth * sin(CoverFlow.sideAngle * .pi / 180)
         }
 
+        /// Quintic Hermite ease (`C²`): zero first and second derivatives at 0 and 1.
+        private static func smootherstep(_ u: Double) -> Double {
+            let x = min(max(u, 0), 1)
+            return x * x * x * (x * (x * 6 - 15) + 10)
+        }
+
         /// Where a cover's left hinge stands (relative to the viewport centre) when the cover
-        /// is at `stepDistance` steps from the middle (`0` = centred, `-1` = first left,
-        /// `+1` = first right). Linear inside `[-1, 1]` and spaced by `stackSpacing` beyond.
+        /// is at `distance` steps from the middle (`0` = centred, `-1` = first left,
+        /// `+1` = first right). Uses a `C²` transition matching `stackSpacing` at `-1`, `0`,
+        /// and `+1` so speed and acceleration stay continuous everywhere.
         public func hingeX(steps distance: Double, spineDepth: Double? = nil) -> Double {
             let centerHinge = -coverWidth / 2
-            let near = min(abs(distance), 1)
-            let extra = max(abs(distance) - 1, 0) * stackSpacing
-            if distance < 0 {
-                let firstLeftHinge = centerHinge - firstLeftHingeGap
-                return centerHinge + (firstLeftHinge - centerHinge) * near - extra
-            } else {
+            if distance <= -1 {
+                return centerHinge - firstLeftHingeGap + (distance + 1) * stackSpacing
+            }
+            if distance >= 1 {
                 let depth = spineDepth ?? boxDepth
                 let firstRightHinge = coverWidth / 2 + rightAir + Self.spineProjection(depth: depth)
-                return centerHinge + (firstRightHinge - centerHinge) * near + extra
+                return firstRightHinge + (distance - 1) * stackSpacing
+            }
+            if distance < 0 {
+                let u = distance + 1
+                let start = centerHinge - firstLeftHingeGap
+                return start + stackSpacing * u + ((centerHinge - start) - stackSpacing) * Self.smootherstep(u)
+            } else {
+                let depth = spineDepth ?? boxDepth
+                let end = coverWidth / 2 + rightAir + Self.spineProjection(depth: depth)
+                return centerHinge + stackSpacing * distance + ((end - centerHinge) - stackSpacing) * Self.smootherstep(distance)
             }
         }
 
@@ -71,13 +85,12 @@ public enum CoverFlow {
         /// the viewport centre) so its front face and spine sit at `hingeX`.
         public func pose(distance: Double, spineDepth: Double? = nil) -> Pose {
             let t = step > 0 ? distance / step : 0
-            let near = min(abs(t), 1)
-            let smooth = near * near * (3 - 2 * near)
+            let turn = Self.smootherstep(abs(t))
             let targetCenter = hingeX(steps: t, spineDepth: spineDepth) + coverWidth / 2
             return Pose(
                 xShift: targetCenter - distance,
-                rotation: smooth * CoverFlow.sideAngle,
-                dimming: min(abs(t) * 0.12, 0.40)
+                rotation: turn * CoverFlow.sideAngle,
+                dimming: 0.40 * Self.smootherstep(abs(t) / 3.0)
             )
         }
 
@@ -142,6 +155,29 @@ public enum CoverFlow {
             guard count > 0, step > 0 else { return 0 }
             return min(max(Int((offset / step).rounded()), 0), count - 1)
         }
+
+        /// The cover that sits in front in `layer(index:centeredAt:)` for a continuous scroll
+        /// offset. Advances at `layerFlipOffset` past a cover's centre, while adjacent covers
+        /// still have air between them, so they never flip order while overlapping.
+        public func layerIndex(forOffset offset: Double, count: Int) -> Int {
+            guard count > 0, step > 0 else { return 0 }
+            let s = offset / step
+            return min(max(Int(ceil(s - CoverFlow.layerFlipOffset)), 0), count - 1)
+        }
+
+        /// How many covers on each side of the centred offset can have any drawn pixel inside
+        /// a viewport of `viewportWidth` points.
+        public func visibleReach(viewportWidth: Double) -> (left: Int, right: Int) {
+            guard viewportWidth > 0, stackSpacing > 0 else { return (1, 1) }
+            let half = viewportWidth / 2
+            let cosAngle = cos(CoverFlow.sideAngle * .pi / 180)
+            let leftExtent = (-half - coverWidth * cosAngle) - (-coverWidth / 2 - firstLeftHingeGap)
+            let left = max(1, Int(ceil(abs(min(leftExtent, 0)) / stackSpacing)) + 1)
+            // Spine projection cancels out of `firstRightHinge - spineProjection`.
+            let rightExtent = half - (coverWidth / 2 + rightAir)
+            let right = max(1, Int(ceil(max(rightExtent, 0) / stackSpacing)) + 1)
+            return (left, right)
+        }
     }
 
     /// How a cover is drawn at one scroll position.
@@ -157,6 +193,10 @@ public enum CoverFlow {
     /// Air between the middle cover's right edge and the first right cover's spine (share of
     /// a cover's width; clamped to at least 2 pt).
     public static let stackAir: Double = 0.012
+
+    /// Step fraction past a cover's centre where adjacent covers swap layer order while still
+    /// separated by `rightAir`.
+    public static let layerFlipOffset: Double = 0.06
 
     /// How far the side covers turn away (degrees about the left hinge).
     public static let sideAngle: Double = 55

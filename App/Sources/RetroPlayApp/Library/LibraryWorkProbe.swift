@@ -14,6 +14,7 @@ enum LibraryWorkProbe {
     static var library = 0
     static var coverFlow = 0
     static var carousel = 0
+    static var coverBoxes = 0
     /// Covers read from disk (and decoded) by the cover cache.
     static var coverReads = 0
     /// Covers read ahead of time off the main thread (`CoverArtImageCache.prefetch`).
@@ -34,7 +35,7 @@ enum LibraryWorkProbe {
 
     static var summary: String {
         "frames=\(FramePacer.shared.frames) late=\(FramePacer.shared.late) library=\(library) "
-            + "coverFlow=\(coverFlow) carousel=\(carousel) coverReads=\(coverReads) coverPrefetches=\(coverPrefetches) "
+            + "coverFlow=\(coverFlow) carousel=\(carousel) coverBoxes=\(coverBoxes) coverReads=\(coverReads) coverPrefetches=\(coverPrefetches) "
             + "memMB=\(footprintMB) "
             + "lostMS=\(Int(FramePacer.shared.lost * 1000)) \(Perf.summary)"
     }
