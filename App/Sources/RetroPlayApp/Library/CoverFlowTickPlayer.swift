@@ -4,6 +4,13 @@ import Foundation
 import os
 import RetroPlayCore
 
+/// Strictly confined to `CoverFlowTickPlayer.queue`.
+protocol CoverFlowTickWorker: AnyObject, Sendable {
+    func warmUp(isCurrent: () -> Bool)
+    func play(rate: Float, isCurrent: () -> Bool)
+    func stop()
+}
+
 /// Low-latency native audio player for Cover Flow's scroll tick.
 ///
 /// Preloads `CoverFlowTick.wav` once into an `AVAudioPCMBuffer` and plays it through a
@@ -14,13 +21,6 @@ import RetroPlayCore
 /// Always configures `AVAudioSession` as `.ambient` (respecting the hardware silent switch
 /// without ducking other audio), and stops immediately whenever a game opens so it never
 /// competes with `AudioOutput`'s session configuration.
-/// Strictly confined to `CoverFlowTickPlayer.queue`.
-protocol CoverFlowTickWorker: AnyObject, Sendable {
-    func warmUp(isCurrent: () -> Bool)
-    func play(rate: Float, isCurrent: () -> Bool)
-    func stop()
-}
-
 @MainActor
 final class CoverFlowTickPlayer {
     nonisolated static let resourceName = "CoverFlowTick"
