@@ -36,4 +36,110 @@ final class CoverFlowTapUITests: XCTestCase {
         shot.lifetime = .keepAlways
         add(shot)
     }
+
+    /// Outermost visible covers on both flanks in a 2,000-game landscape row respond to tap and long-press.
+    @MainActor
+    func testLandscapeOuterVisibleCoversTapAndLongPress() {
+        XCUIDevice.shared.orientation = .landscapeLeft
+        defer { XCUIDevice.shared.orientation = .portrait }
+
+        let app = XCUIApplication()
+        app.launchArguments = [
+            "-RetroPlayTestRoot", "cf-land-tap",
+            "-RetroPlayTestRootReset", "NO",
+            "-RetroPlayTestLibrarySize", "2000",
+            "-retroplay.downloadBoxArt", "NO",
+            "-retroplay.libraryLayout", "coverFlow",
+            "-RetroPlayTitleGlitchFrame", "-1",
+        ]
+        app.launchRetroPlay()
+        defer { app.terminate() }
+
+        let position = app.descendants(matching: .any)["coverFlow.position"].firstMatch
+        XCTAssertTrue(position.waitForExistence(timeout: 60), "no Cover Flow position")
+        Thread.sleep(forTimeInterval: 1.5)
+
+        let window = app.windows.firstMatch
+        let winFrame = window.frame
+        XCTAssertGreaterThan(winFrame.width, winFrame.height, "expected landscape window, got \(winFrame)")
+
+        // Move away from index 0 so both flanks draw past the screen edges.
+        for _ in 0..<3 {
+            window.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.5))
+                .press(forDuration: 0.02, thenDragTo: window.coordinate(withNormalizedOffset: CGVector(dx: 0.15, dy: 0.5)),
+                       withVelocity: .fast, thenHoldForDuration: 0)
+            Thread.sleep(forTimeInterval: 1.0)
+        }
+        Thread.sleep(forTimeInterval: 1.0)
+
+        func currentPos() -> Int {
+            Int((position.value as? String) ?? "") ?? -1
+        }
+
+        func dismissMenu() {
+            let delete = app.buttons.labelled("Delete")
+            for _ in 0..<3 {
+                app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.12)).tap()
+                Thread.sleep(forTimeInterval: 0.8)
+                if !delete.exists { return }
+            }
+            XCTFail("context menu stayed open")
+        }
+
+        func mountedCoverMidXs() -> [Int] {
+            app.buttons.allElementsBoundByIndex
+                .filter { $0.label.contains(", ") && $0.frame.height > 60 }
+                .map { Int($0.frame.midX.rounded()) }
+        }
+
+        let startPos = currentPos()
+        XCTAssertGreaterThanOrEqual(startPos, 15, "expected to start well into the library, got \(startPos)")
+        let initialMounted = mountedCoverMidXs()
+        // Just inside the horizontal safe areas, well outside LazyHStack's mounted cover slots.
+        let leftTapX = winFrame.minX + max(84, winFrame.width * 0.09)
+        let rightTapX = winFrame.maxX - max(84, winFrame.width * 0.09)
+        let rowY = winFrame.midY
+        print("[land-tap] win=\(winFrame) startPos=\(startPos) leftTapX=\(Int(leftTapX)) rightTapX=\(Int(rightTapX)) mountedMidXs=\(initialMounted)")
+        if let minX = initialMounted.min(), let maxX = initialMounted.max() {
+            XCTAssertLessThan(Int(leftTapX), minX, "left tap should lie outside mounted LazyHStack slots")
+            XCTAssertGreaterThan(Int(rightTapX), maxX, "right tap should lie outside mounted LazyHStack slots")
+        }
+
+        // Tap outermost visible cover on the right flank.
+        app.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: rightTapX, dy: rowY))
+            .tap()
+        Thread.sleep(forTimeInterval: 1.5)
+        let afterRightTap = currentPos()
+        print("[land-tap] right tap x=\(Int(rightTapX)): \(startPos) -> \(afterRightTap)")
+        XCTAssertGreaterThanOrEqual(afterRightTap, startPos + 6,
+                                    "tapping right outer cover did not jump past lazy slots: \(startPos) -> \(afterRightTap)")
+
+        // Long-press outermost visible cover on the right flank.
+        app.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: rightTapX, dy: rowY))
+            .press(forDuration: 1.0)
+        XCTAssertTrue(app.buttons.labelled("Delete").waitForExistence(timeout: 5),
+                      "long-pressing right outer cover did not open context menu")
+        dismissMenu()
+
+        // Tap outermost visible cover on the left flank.
+        let beforeLeftPos = currentPos()
+        app.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: leftTapX, dy: rowY))
+            .tap()
+        Thread.sleep(forTimeInterval: 1.5)
+        let afterLeftTap = currentPos()
+        print("[land-tap] left tap x=\(Int(leftTapX)): \(beforeLeftPos) -> \(afterLeftTap)")
+        XCTAssertLessThanOrEqual(afterLeftTap, beforeLeftPos - 6,
+                                 "tapping left outer cover did not jump past lazy slots: \(beforeLeftPos) -> \(afterLeftTap)")
+
+        // Long-press outermost visible cover on the left flank.
+        app.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: leftTapX, dy: rowY))
+            .press(forDuration: 1.0)
+        XCTAssertTrue(app.buttons.labelled("Delete").waitForExistence(timeout: 5),
+                      "long-pressing left outer cover did not open context menu")
+        dismissMenu()
+    }
 }

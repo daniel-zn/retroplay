@@ -8,6 +8,7 @@ final class CoverFlowVoiceOverUITests: XCTestCase {
         continueAfterFailure = true
     }
 
+    /// Covers stay in ascending list order and swiping advances past the initially mounted window.
     @MainActor
     func testElementsStayInListOrderAndReachPastWindow() {
         XCUIDevice.shared.orientation = .portrait

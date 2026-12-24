@@ -237,11 +237,11 @@ struct LibraryCoverFlowView<Header: View>: View {
                             metrics: metrics,
                             scroll: scroll,
                             voiceOverEnabled: voiceOverEnabled,
-                            artworkProvider: artworkProvider,
-                            onSelect: onSelect,
+                            onSelect: selectGame,
                             onMove: { move(to: $0, animated: true, proxy: proxy) },
                             onRequestDelete: onRequestDelete
                         )
+                        .allowsHitTesting(false)
                         .id(game.id)
                     }
                 }
@@ -252,14 +252,18 @@ struct LibraryCoverFlowView<Header: View>: View {
                         metrics: metrics,
                         viewportWidth: width,
                         scroll: scroll,
+                        lastPlayed: lastPlayed,
                         artworkProvider: artworkProvider,
                         artRevision: artRevision,
                         missingGameIDs: missingGameIDs,
                         reduceMotion: reduceMotion,
-                        prefetchCovers: prefetchCovers
+                        voiceOverEnabled: voiceOverEnabled,
+                        prefetchCovers: prefetchCovers,
+                        onSelect: selectGame,
+                        onMove: { move(to: $0, animated: true, proxy: proxy) },
+                        onRequestDelete: onRequestDelete
                     )
                     .frame(width: CGFloat(games.count) * CGFloat(metrics.step), height: metrics.coverHeight, alignment: .leading)
-                    .allowsHitTesting(false)
                     .accessibilityHidden(true)
                 }
             }
@@ -347,11 +351,12 @@ struct LibraryCoverFlowView<Header: View>: View {
         guard games.indices.contains(index) else { return }
         let id = games[index].id
         settledID = id
-        if let current = scroll.focusMemory(for: filter.rawValue), current != id {
-            scroll.setFocusMemory(id, for: filter.rawValue)
-        } else if scroll.focusMemory(for: filter.rawValue) == nil {
-            scroll.setFocusMemory(id, for: filter.rawValue)
-        }
+        scroll.setFocusMemory(id, for: filter.rawValue)
+    }
+
+    private func selectGame(_ game: LibraryGame) {
+        tickPlayer.stopEngine(wait: true)
+        onSelect(game)
     }
 
     private func listChanged(from old: ListKey?, to new: ListKey) {
@@ -399,7 +404,7 @@ struct LibraryCoverFlowView<Header: View>: View {
         switch command {
         case .left: move(to: max(0, current - 1), animated: true, proxy: proxy)
         case .right: move(to: min(games.count - 1, current + 1), animated: true, proxy: proxy)
-        case .confirm: onSelect(games[current])
+        case .confirm: selectGame(games[current])
         case .up, .down, .back, .previousPage, .nextPage: break
         }
     }
@@ -459,18 +464,24 @@ private final class CoverFlowScrollState {
     }
 }
 
-/// Purely visual overlay keeping every cover that can touch the viewport mounted (with a small
-/// buffer for fast flicks and rubber-banding), decoupled from `LazyHStack` slot culling.
+/// Visual and touch-interactive overlay keeping every cover that can touch the viewport mounted
+/// (with a small buffer for fast flicks and rubber-banding), decoupled from `LazyHStack` culling
+/// so outer drawn covers in landscape stay tappable and long-pressable with exact layer order.
 private struct CoverFlowStage: View {
     let games: [LibraryGame]
     let metrics: CoverFlow.Metrics
     let viewportWidth: CGFloat
     let scroll: CoverFlowScrollState
+    let lastPlayed: [UUID: Date]
     let artworkProvider: (LibraryGame) -> CoverArt?
     let artRevision: Int
     let missingGameIDs: Set<UUID>
     let reduceMotion: Bool
+    let voiceOverEnabled: Bool
     let prefetchCovers: (_ index: Int, _ reach: Int) -> Void
+    let onSelect: (LibraryGame) -> Void
+    let onMove: (Int) -> Void
+    let onRequestDelete: ((LibraryGame) -> Void)?
 
     var body: some View {
         let reach = metrics.visibleReach(viewportWidth: Double(viewportWidth))
@@ -486,20 +497,25 @@ private struct CoverFlowStage: View {
                     let drawn = metrics.coverSize(aspect: Double(CoverArt.aspect(cover, game: game)))
                     let spineDepth = (metrics.coverWidth * CoverFlow.boxDepth(game.systemID)).rounded()
                     let canvas = max(drawn.width, metrics.coverHeight) * 1.15
-                    CoverFlowBox(
+                    let missing = missingGameIDs.contains(game.id)
+                    CoverFlowStageSlot(
+                        index: index,
                         game: game,
                         cover: cover,
-                        missing: missingGameIDs.contains(game.id),
+                        missing: missing,
+                        played: lastPlayed[game.id] != nil,
                         boxWidth: drawn.width,
                         boxHeight: drawn.height,
-                        slotHeight: metrics.coverHeight,
                         spineDepth: spineDepth,
                         canvasSize: canvas,
                         metrics: metrics,
-                        reduceMotion: reduceMotion
+                        scroll: scroll,
+                        reduceMotion: reduceMotion,
+                        voiceOverEnabled: voiceOverEnabled,
+                        onSelect: onSelect,
+                        onMove: onMove,
+                        onRequestDelete: onRequestDelete
                     )
-                    .equatable()
-                    .frame(width: metrics.step, height: metrics.coverHeight)
                     .offset(x: CGFloat(index) * CGFloat(metrics.step))
                     .zIndex(CoverFlow.layer(index: index, centeredAt: scroll.layerIndex))
                 }
@@ -512,8 +528,79 @@ private struct CoverFlowStage: View {
     }
 }
 
-/// Hit-testing, context menu, and VoiceOver slot inside `LazyHStack` so VoiceOver always walks
-/// games in list order across the entire library while the visual boxes render in `CoverFlowStage`.
+/// One mounted visual cover with its hit-test span, tap, and context menu matching drawn order.
+private struct CoverFlowStageSlot: View {
+    let index: Int
+    let game: LibraryGame
+    let cover: CoverArt?
+    let missing: Bool
+    let played: Bool
+    let boxWidth: Double
+    let boxHeight: Double
+    let spineDepth: Double
+    let canvasSize: Double
+    let metrics: CoverFlow.Metrics
+    let scroll: CoverFlowScrollState
+    let reduceMotion: Bool
+    let voiceOverEnabled: Bool
+    let onSelect: (LibraryGame) -> Void
+    let onMove: (Int) -> Void
+    let onRequestDelete: ((LibraryGame) -> Void)?
+
+    var body: some View {
+        let activate: () -> Void = {
+            if index == scroll.index || voiceOverEnabled {
+                onSelect(game)
+            } else {
+                onMove(index)
+            }
+        }
+
+        CoverFlowBox(
+            game: game,
+            cover: cover,
+            missing: missing,
+            boxWidth: boxWidth,
+            boxHeight: boxHeight,
+            slotHeight: metrics.coverHeight,
+            spineDepth: spineDepth,
+            canvasSize: canvasSize,
+            metrics: metrics,
+            reduceMotion: reduceMotion
+        )
+        .equatable()
+        .frame(width: metrics.step, height: metrics.coverHeight)
+        .contentShape(CoverFlowTapArea(span: metrics.restTapSpan(offset: index - scroll.index, spineDepth: spineDepth)))
+        // Use onTapGesture instead of Button so a vertical drag starting on the centre
+        // cover cancels instead of firing touchUpInside.
+        // Ignore taps while scrolling or decelerating so tapping a passing cover only stops it.
+        .onTapGesture {
+            guard scroll.phase == .idle else { return }
+            activate()
+        }
+        .contextMenu {
+            libraryGameContextMenu(
+                game,
+                played: played,
+                onSelect: onSelect,
+                onRequestDelete: onRequestDelete
+            )
+        } preview: {
+            CoverFlowPreview(game: game, cover: cover, missing: missing)
+                .frame(width: boxWidth, height: boxHeight)
+                .accessibilityHidden(true)
+                .overlay {
+                    Rectangle().fill(.clear)
+                        .accessibilityElement()
+                        .accessibilityLabel(game.displayName)
+                        .accessibilityIdentifier("library.coverPreview")
+                }
+        }
+    }
+}
+
+/// VoiceOver slot inside `LazyHStack` so VoiceOver always walks games in list order across the
+/// entire library while visual boxes, taps, and context menus live in `CoverFlowStage`.
 private struct CoverFlowInteractionSlot: View {
     let index: Int
     let game: LibraryGame
@@ -522,7 +609,6 @@ private struct CoverFlowInteractionSlot: View {
     let metrics: CoverFlow.Metrics
     let scroll: CoverFlowScrollState
     let voiceOverEnabled: Bool
-    let artworkProvider: (LibraryGame) -> CoverArt?
     let onSelect: (LibraryGame) -> Void
     let onMove: (Int) -> Void
     let onRequestDelete: ((LibraryGame) -> Void)?
@@ -539,40 +625,15 @@ private struct CoverFlowInteractionSlot: View {
 
         Color.clear
             .frame(width: metrics.step, height: metrics.coverHeight)
+            // Keep the visual tap span on the accessibility element so VoiceOver highlights the
+            // drawn cover width while `.allowsHitTesting(false)` lets touches reach CoverFlowStage.
             .contentShape(CoverFlowTapArea(span: metrics.restTapSpan(offset: index - scroll.index, spineDepth: spineDepth)))
-            // Use onTapGesture instead of Button so a vertical drag starting on the centre
-            // cover cancels instead of firing touchUpInside.
-            // Ignore taps while scrolling or decelerating so tapping a passing cover only stops it.
-            .onTapGesture {
-                guard scroll.phase == .idle else { return }
-                activate()
-            }
             .accessibilityElement(children: .combine)
             .accessibilityAddTraits(.isButton)
             .accessibilityAction { activate() }
             .accessibilityAction(named: Text("Play"), activate)
             .libraryGameAccessibility(game, missing: missing, onRequestDelete: onRequestDelete)
             .accessibilityValue(lastPlayedText ?? "")
-            .contextMenu {
-                libraryGameContextMenu(
-                    game,
-                    played: lastPlayedText != nil,
-                    onSelect: onSelect,
-                    onRequestDelete: onRequestDelete
-                )
-            } preview: {
-                let cover = artworkProvider(game)
-                let drawn = metrics.coverSize(aspect: Double(CoverArt.aspect(cover, game: game)))
-                CoverFlowPreview(game: game, cover: cover, missing: missing)
-                    .frame(width: drawn.width, height: drawn.height)
-                    .accessibilityHidden(true)
-                    .overlay {
-                        Rectangle().fill(.clear)
-                            .accessibilityElement()
-                            .accessibilityLabel(game.displayName)
-                            .accessibilityIdentifier("library.coverPreview")
-                    }
-            }
     }
 }
 

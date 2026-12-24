@@ -14,6 +14,13 @@ import RetroPlayCore
 /// Always configures `AVAudioSession` as `.ambient` (respecting the hardware silent switch
 /// without ducking other audio), and stops immediately whenever a game opens so it never
 /// competes with `AudioOutput`'s session configuration.
+/// Strictly confined to `CoverFlowTickPlayer.queue`.
+protocol CoverFlowTickWorker: AnyObject, Sendable {
+    func warmUp(isCurrent: () -> Bool)
+    func play(rate: Float, isCurrent: () -> Bool)
+    func stop()
+}
+
 @MainActor
 final class CoverFlowTickPlayer {
     nonisolated static let resourceName = "CoverFlowTick"
@@ -27,16 +34,21 @@ final class CoverFlowTickPlayer {
 
     private let queue = DispatchQueue(label: "retroplay.coverflow.tick", qos: .userInteractive)
     private let generation = OSAllocatedUnfairLock(initialState: 0)
-    private let worker = AudioWorker()
+    private let worker: any CoverFlowTickWorker
     private var idleStopTask: Task<Void, Never>?
 
-    /// Updates playback guards; immediately stops the audio engine when muted, in game, or inactive.
+    init(worker: any CoverFlowTickWorker = AudioWorker()) {
+        self.worker = worker
+    }
+
+    /// Updates playback guards; synchronously drains the audio queue when opening a game so
+    /// nothing can touch `AVAudioSession` after this returns and `AudioOutput` takes over.
     func updateState(enabled: Bool, inGame: Bool, active: Bool) {
         self.enabled = enabled
         self.inGame = inGame
         self.isAppActive = active
         if !canPlay {
-            stopEngine()
+            stopEngine(wait: inGame)
         }
     }
 
@@ -70,12 +82,17 @@ final class CoverFlowTickPlayer {
     }
 
     /// Stops the engine without deactivating `AVAudioSession` (so `AudioOutput` can claim it cleanly).
-    func stopEngine() {
+    /// Pass `wait: true` when opening a game to drain any in-flight warm-up or tick synchronously.
+    func stopEngine(wait: Bool = false) {
         idleStopTask?.cancel()
         idleStopTask = nil
         generation.withLock { $0 &+= 1 }
         let worker = self.worker
-        queue.async { worker.stop() }
+        if wait {
+            queue.sync { worker.stop() }
+        } else {
+            queue.async { worker.stop() }
+        }
     }
 
     // MARK: Private
@@ -106,7 +123,7 @@ final class CoverFlowTickPlayer {
 }
 
 /// Strictly confined to `CoverFlowTickPlayer.queue`.
-private final class AudioWorker: @unchecked Sendable {
+private final class AudioWorker: CoverFlowTickWorker, @unchecked Sendable {
     private var buffer: AVAudioPCMBuffer?
     private var didAttemptLoad = false
     private var engine: AVAudioEngine?

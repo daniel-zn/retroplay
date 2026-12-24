@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import AVFoundation
+import os
 import XCTest
+@testable import RetroPlayApp
 
 final class CoverFlowTickAssetTests: XCTestCase {
     /// The bundled CoverFlowTick.wav decodes cleanly to a short, subtle, click-free PCM buffer.
@@ -34,5 +36,44 @@ final class CoverFlowTickAssetTests: XCTestCase {
         // Raised-cosine edges keep the waveform click-free at both ends.
         XCTAssertEqual(samples.first ?? 1, 0, accuracy: 0.001)
         XCTAssertEqual(samples.last ?? 1, 0, accuracy: 0.001)
+    }
+
+    /// Opening a game waits for an in-flight warm-up so nothing touches the session after updateState returns.
+    @MainActor
+    func testOpeningGameDrainsInFlightWarmUpBeforeReturning() {
+        final class SlowSessionWorker: CoverFlowTickWorker, @unchecked Sendable {
+            let enteredWarmUp = DispatchSemaphore(value: 0)
+            let state = OSAllocatedUnfairLock(initialState: (returned: false, touchedAfterReturn: false, stopped: false))
+
+            func warmUp(isCurrent: () -> Bool) {
+                guard isCurrent() else { return }
+                enteredWarmUp.signal()
+                // Simulate AVAudioSession.setCategory / engine.start() after the isCurrent() check.
+                Thread.sleep(forTimeInterval: 0.12)
+                state.withLock {
+                    if $0.returned { $0.touchedAfterReturn = true }
+                }
+            }
+
+            func play(rate: Float, isCurrent: () -> Bool) {}
+
+            func stop() {
+                state.withLock { $0.stopped = true }
+            }
+        }
+
+        let worker = SlowSessionWorker()
+        let player = CoverFlowTickPlayer(worker: worker)
+        player.warmUp()
+        XCTAssertEqual(worker.enteredWarmUp.wait(timeout: .now() + 2), .success, "warmUp did not start")
+
+        player.updateState(enabled: true, inGame: true, active: true)
+        worker.state.withLock { $0.returned = true }
+
+        // Give an un-drained async warm-up time to finish and touch the session after return.
+        Thread.sleep(forTimeInterval: 0.25)
+        let result = worker.state.withLock { $0 }
+        XCTAssertTrue(result.stopped, "worker.stop() must complete when opening a game")
+        XCTAssertFalse(result.touchedAfterReturn, "warmUp touched the audio session after updateState(inGame: true) returned")
     }
 }
