@@ -25,7 +25,7 @@ final class CoverFlowCaptionUITests: XCTestCase {
         let app = XCUIApplication()
         var args = ["-UIPreferredContentSizeCategoryName", size, "-retroplay.libraryLayout", "coverFlow",
                     // The caption is hidden from VoiceOver; debug builds expose it for this check.
-                    "-RetroPlayTestCaptionAccessible", "YES"]
+                    "-RetroPlayTestCaptionAccessible", "YES", "-RetroPlayTitleGlitchFrame", "-1"]
         if let appearance { args += ["-retroplay.appearance", appearance] }
         if scanning { args += ["-RetroPlaySmokeSaveScan", "YES"] }
         app.launchArguments = args
@@ -53,6 +53,14 @@ final class CoverFlowCaptionUITests: XCTestCase {
         }
         XCTAssertEqual(middle.frame.midX, window.midX, accuracy: 2.0,
                        "\(name): middle cover \(middle.frame) is off-centre (winMidX=\(window.midX))")
+        let captionText = (caption.staticTexts.allElementsBoundByIndex.first?.label ?? caption.label)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let coverName = (middle.label.components(separatedBy: ", ").first ?? middle.label)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let nameMatches = captionText.lowercased() == coverName.lowercased()
+            || (captionText.hasSuffix("…") && coverName.lowercased().hasPrefix(captionText.dropLast().lowercased()))
+        print("[caption-check] \(name): cover='\(coverName)' midX=\(String(format: "%.2f", middle.frame.midX)) (winMidX=\(String(format: "%.2f", window.midX))) caption='\(captionText)' match=\(nameMatches)")
+        XCTAssertTrue(nameMatches, "\(name): caption '\(captionText)' != centred cover '\(coverName)'")
         // Clear of the top navigation bar (and large title/subtitle when expanded).
         let navBar = app.navigationBars.firstMatch
         if navBar.exists && !navBar.frame.isEmpty {

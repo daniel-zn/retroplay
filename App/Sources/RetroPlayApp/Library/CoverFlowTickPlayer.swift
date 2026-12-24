@@ -1,21 +1,23 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import AVFoundation
 import Foundation
+import os
 import RetroPlayCore
 
 /// Low-latency native audio player for Cover Flow's scroll tick.
 ///
 /// Preloads `CoverFlowTick.wav` once into an `AVAudioPCMBuffer` and plays it through a
 /// lightweight `AVAudioEngine` (`AVAudioPlayerNode` -> `AVAudioUnitVarispeed` -> `mainMixerNode`)
-/// using `.interrupts` so fast flicks never queue or stack into mush.
+/// using `.interrupts` so fast flicks never queue or stack into mush. All session and engine
+/// work runs on a dedicated serial queue so starting audio never stalls a swipe frame.
 ///
-/// Always configures `AVAudioSession` as `.ambient` with `[.mixWithOthers]` (respecting the
-/// hardware silent switch without ducking other audio), and stops immediately whenever a game
-/// opens so it never competes with `AudioOutput`'s session configuration.
+/// Always configures `AVAudioSession` as `.ambient` (respecting the hardware silent switch
+/// without ducking other audio), and stops immediately whenever a game opens so it never
+/// competes with `AudioOutput`'s session configuration.
 @MainActor
 final class CoverFlowTickPlayer {
-    static let resourceName = "CoverFlowTick"
-    static let resourceExtension = "wav"
+    nonisolated static let resourceName = "CoverFlowTick"
+    nonisolated static let resourceExtension = "wav"
     private static let idleShutdownDelay: Duration = .seconds(2.5)
 
     private var gate = CoverFlow.TickGate()
@@ -23,11 +25,9 @@ final class CoverFlowTickPlayer {
     private var inGame = false
     private var isAppActive = true
 
-    private var buffer: AVAudioPCMBuffer?
-    private var didAttemptLoad = false
-    private var engine: AVAudioEngine?
-    private var playerNode: AVAudioPlayerNode?
-    private var varispeed: AVAudioUnitVarispeed?
+    private let queue = DispatchQueue(label: "retroplay.coverflow.tick", qos: .userInteractive)
+    private let generation = OSAllocatedUnfairLock(initialState: 0)
+    private let worker = AudioWorker()
     private var idleStopTask: Task<Void, Never>?
 
     /// Updates playback guards; immediately stops the audio engine when muted, in game, or inactive.
@@ -45,9 +45,15 @@ final class CoverFlowTickPlayer {
         gate.reset(to: index)
     }
 
-    /// Prepares the audio engine as a swipe starts so the very first tick has minimal latency.
+    /// Prepares the audio engine off the main thread as a swipe starts so the first tick is fast.
     func warmUp() {
-        guard canPlay, ensureRunning() else { return }
+        guard canPlay else { return }
+        let gen = generation.withLock { $0 }
+        let lock = generation
+        let worker = self.worker
+        queue.async {
+            worker.warmUp { lock.withLock { $0 } == gen }
+        }
         scheduleIdleShutdown()
     }
 
@@ -67,8 +73,9 @@ final class CoverFlowTickPlayer {
     func stopEngine() {
         idleStopTask?.cancel()
         idleStopTask = nil
-        playerNode?.stop()
-        engine?.stop()
+        generation.withLock { $0 &+= 1 }
+        let worker = self.worker
+        queue.async { worker.stop() }
     }
 
     // MARK: Private
@@ -77,11 +84,63 @@ final class CoverFlowTickPlayer {
         enabled && !inGame && isAppActive
     }
 
+    private func play(rate: Float) {
+        guard canPlay else { return }
+        let gen = generation.withLock { $0 }
+        let lock = generation
+        let worker = self.worker
+        queue.async {
+            worker.play(rate: rate) { lock.withLock { $0 } == gen }
+        }
+        scheduleIdleShutdown()
+    }
+
+    private func scheduleIdleShutdown() {
+        idleStopTask?.cancel()
+        idleStopTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: Self.idleShutdownDelay)
+            guard !Task.isCancelled else { return }
+            self?.stopEngine()
+        }
+    }
+}
+
+/// Strictly confined to `CoverFlowTickPlayer.queue`.
+private final class AudioWorker: @unchecked Sendable {
+    private var buffer: AVAudioPCMBuffer?
+    private var didAttemptLoad = false
+    private var engine: AVAudioEngine?
+    private var playerNode: AVAudioPlayerNode?
+    private var varispeed: AVAudioUnitVarispeed?
+
+    func warmUp(isCurrent: () -> Bool) {
+        _ = ensureRunning(isCurrent: isCurrent)
+    }
+
+    func play(rate: Float, isCurrent: () -> Bool) {
+        guard let buffer = ensureRunning(isCurrent: isCurrent),
+              isCurrent(),
+              let playerNode, let varispeed else { return }
+        varispeed.rate = rate
+        playerNode.scheduleBuffer(buffer, at: nil, options: .interrupts, completionHandler: nil)
+        if !playerNode.isPlaying {
+            playerNode.play()
+        }
+    }
+
+    func stop() {
+        playerNode?.stop()
+        engine?.stop()
+    }
+
     private func loadBufferIfNeeded() -> AVAudioPCMBuffer? {
         if let buffer { return buffer }
         guard !didAttemptLoad else { return nil }
         didAttemptLoad = true
-        guard let url = Bundle.main.url(forResource: Self.resourceName, withExtension: Self.resourceExtension),
+        guard let url = Bundle.main.url(
+                forResource: CoverFlowTickPlayer.resourceName,
+                withExtension: CoverFlowTickPlayer.resourceExtension
+              ),
               let file = try? AVAudioFile(forReading: url),
               let pcm = AVAudioPCMBuffer(
                 pcmFormat: file.processingFormat,
@@ -133,51 +192,33 @@ final class CoverFlowTickPlayer {
         self.engine = nil
     }
 
-    @discardableResult
-    private func ensureRunning() -> Bool {
-        guard canPlay, let buffer = loadBufferIfNeeded() else { return false }
+    private func ensureRunning(isCurrent: () -> Bool) -> AVAudioPCMBuffer? {
+        guard isCurrent(), let buffer = loadBufferIfNeeded() else { return nil }
         if let engine, engine.isRunning {
-            return true
+            return buffer
         }
+        guard isCurrent() else { return nil }
         configureAmbientSession()
+        guard isCurrent() else { return nil }
         if engine == nil {
             buildGraph(format: buffer.format)
         }
-        guard let engine else { return false }
+        guard let engine, isCurrent() else { return nil }
         engine.prepare()
         do {
             try engine.start()
         } catch {
             // Hardware route/sample-rate change can invalidate the graph; rebuild once.
+            guard isCurrent() else { return nil }
             buildGraph(format: buffer.format)
-            guard let rebuilt = self.engine else { return false }
+            guard let rebuilt = self.engine, isCurrent() else { return nil }
             rebuilt.prepare()
             do {
                 try rebuilt.start()
             } catch {
-                return false
+                return nil
             }
         }
-        return true
-    }
-
-    private func play(rate: Float) {
-        guard let buffer = loadBufferIfNeeded(), ensureRunning(),
-              let playerNode, let varispeed else { return }
-        varispeed.rate = rate
-        playerNode.scheduleBuffer(buffer, at: nil, options: .interrupts, completionHandler: nil)
-        if !playerNode.isPlaying {
-            playerNode.play()
-        }
-        scheduleIdleShutdown()
-    }
-
-    private func scheduleIdleShutdown() {
-        idleStopTask?.cancel()
-        idleStopTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: Self.idleShutdownDelay)
-            guard !Task.isCancelled else { return }
-            self?.stopEngine()
-        }
+        return buffer
     }
 }
