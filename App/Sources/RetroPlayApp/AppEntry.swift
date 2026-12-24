@@ -5,7 +5,7 @@ import RetroPlayCore
 import UIKit
 
 /// Root shell: the library, with import, filter and Settings as glass buttons in its top bar
-/// (no tab bar) and iOS's search button/field. Appearance preference (dark default).
+/// (no tab bar) and pull-down / Command-F search. Appearance preference (dark default).
 public struct RetroPlayRootView: View {
     @StateObject private var store = LibraryStore()
     @AppStorage("retroplay.appearance") private var appearance: AppearancePreference = .dark
@@ -33,14 +33,14 @@ public struct RetroPlayRootView: View {
     @State private var showsImportStatus = false
     @State private var importTime: ImportBackgroundTime?
     @State private var playGame: LibraryGame?
+    @State private var tickPlayer = CoverFlowTickPlayer()
     @State private var navigator = ControllerNavigator()
-    /// The library's search field (iOS's own search button/field, or Command-F): while it's
-    /// active the library shows what it finds.
+    /// The library's search field (pull down or Command-F): while it's open, search overlays
+    /// the library in place with a cross-fade.
     @State private var searchQuery = ""
     @State private var isSearchPresented = false
     @AppStorage("retroplay.recentSearches") private var recentSearchesRaw = ""
-    /// Keyboard focus for the search field. isSearchPresented alone can't re-show the
-    /// keyboard once it's already true.
+    /// Keyboard focus for the search field.
     @FocusState private var searchFocused: Bool
     /// Search results' scroll offset, and where the current drag started: a pull down
     /// hides the keyboard.
@@ -74,10 +74,8 @@ public struct RetroPlayRootView: View {
         RetroPlayFont.applyUIKitAppearance()
     }
 
-    /// Searching: the field is up or holds a query; the library shows what it finds.
-    private var isSearching: Bool {
-        isSearchPresented || !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    }
+    /// Searching: the search overlay is presented.
+    private var isSearching: Bool { isSearchPresented }
 
     /// Under the title: how many games, and which filter is showing.
     private var librarySubtitle: String {
@@ -149,7 +147,20 @@ public struct RetroPlayRootView: View {
     }
 
     private var libraryShell: some View {
-        libraryNavigation
+        ZStack {
+            libraryNavigation
+                .ignoresSafeArea(.keyboard)
+                .accessibilityHidden(isSearchPresented)
+                .allowsHitTesting(!isSearchPresented)
+            if isSearchPresented {
+                searchOverlay
+                    .transition(.opacity)
+            }
+        }
+        .animation(.easeOut(duration: 0.18), value: isSearchPresented)
+        .fullScreenCover(item: $playGame) { game in
+            PlayView(game: game, romURL: store.absoluteURL(for: game), libraryGames: store.games)
+        }
         #if DEBUG
         .overlay(alignment: .topLeading) {
             if UserDefaults.standard.bool(forKey: "RetroPlaySmokeAccessibilityProbe") { AccessibilityProbeOverlay() }
@@ -160,9 +171,7 @@ public struct RetroPlayRootView: View {
         .retroPlayTypography()
         .controllerScope(.library, context: .library, active: true)
         .controllerDismissScope(.search, active: isSearching) {
-            searchQuery = ""
-            searchFocused = false
-            isSearchPresented = false
+            dismissSearch()
         }
         .controllerDismissScope(.sheet, active: showSettings || saveImport != nil) {
             if saveImport != nil {
@@ -175,7 +184,7 @@ public struct RetroPlayRootView: View {
             showsImportStatus = false
         }
         .controllerScope(.systemModal, context: nil, active: showImporter)
-        // Command-F (the app's Search Library command) while the library is in front.
+        // Command-F (the app's Search Library command) while the library or search is in front.
         .focusedSceneValue(\.retroPlaySearchLibrary,
                            isGameOpen || showSettings ? nil : RetroPlaySearchAction { activateSearch() })
         .onChange(of: navigator.event) { _, event in
@@ -270,6 +279,11 @@ public struct RetroPlayRootView: View {
             // a sheet is open) to verify it waits until the modal closes instead of hiding behind it.
             if UserDefaults.standard.bool(forKey: "RetroPlayTestDeferredImportNotice") {
                 alert = .importNotice("Import finished while Settings was open.")
+            }
+            if UserDefaults.standard.bool(forKey: "RetroPlayTestDeleteFirstROM"),
+               let target = store.games.first(where: { $0.displayName.contains("0000") }) ?? store.games.first {
+                try? FileManager.default.removeItem(at: store.absoluteURL(for: target))
+                _ = store.refreshMissing(target)
             }
             smokeAutoplay()
             #endif
@@ -408,9 +422,7 @@ public struct RetroPlayRootView: View {
         #endif
         return NavigationStack {
             Group {
-                if isSearching {
-                    searchContent
-                } else if store.games.isEmpty {
+                if store.games.isEmpty {
                     ScrollView {
                         LibraryOnboardingView { openImporter(.games) }
                             .padding(.top, 12)
@@ -436,7 +448,9 @@ public struct RetroPlayRootView: View {
                             artRevision: coverCache.revision,
                             gamesRevision: gamesRevision,
                             gameIndexByID: gameIndexByID,
-                            prefetchCovers: { coverCache.prefetch(around: $0, in: games, reach: $1) }
+                            prefetchCovers: { coverCache.prefetch(around: $0, in: games, reach: $1) },
+                            tickPlayer: tickPlayer,
+                            onPullToSearch: { activateSearch() }
                         ) {
                             if games.isEmpty {
                                 EmptyFilterView(
@@ -459,7 +473,8 @@ public struct RetroPlayRootView: View {
                             controllerNavigation: true,
                             filter: systemTab,
                             gameIndexByID: gameIndexByID,
-                            prefetchCovers: { coverCache.prefetch(around: $0, in: games, reach: $1) }
+                            prefetchCovers: { coverCache.prefetch(around: $0, in: games, reach: $1) },
+                            onPullToSearch: { activateSearch() }
                         ) {
                             if games.isEmpty {
                                 EmptyFilterView(
@@ -480,6 +495,7 @@ public struct RetroPlayRootView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .ignoresSafeArea(.keyboard)
             .background(RetroPlayTheme.canvas(for: colorScheme))
             // iOS's large title (collapsing into the bar as the library scrolls; inline in
             // landscape), with the game count under it.
@@ -489,14 +505,6 @@ public struct RetroPlayRootView: View {
                 for: colorScheme,
                 content: [librarySubtitle, "\(showsImports)"]
             )
-            .searchable(
-                text: $searchQuery,
-                isPresented: $isSearchPresented,
-                prompt: "Games"
-            )
-            .searchToolbarBehavior(.minimize)
-            .searchFocused($searchFocused)
-            .onSubmit(of: .search) { recordSearch() }
             .toolbar {
                 // Import first (adds to the library), then the filter, and Settings at the edge,
                 // as across iOS: the system's own items, one glass group. While games copy in,
@@ -541,10 +549,6 @@ public struct RetroPlayRootView: View {
                         .accessibilityIdentifier("library.stopFindingSaves")
                     }
                 }
-                DefaultToolbarItem(kind: .search, placement: .bottomBar)
-            }
-            .fullScreenCover(item: $playGame) { game in
-                PlayView(game: game, romURL: store.absoluteURL(for: game), libraryGames: store.games)
             }
         }
         .scrollEdgeEffectStyle(.soft, for: .top)
@@ -553,10 +557,86 @@ public struct RetroPlayRootView: View {
         #endif
     }
 
-    /// Command-F: opens the system search field with the cursor in it.
+    /// Pull-down / Command-F search overlaid in place with a cross-fade so there is no slide
+    /// from the bottom, no "Search" title flash, and no field jump. Alerts, sheets, and PlayView
+    /// stay attached above the ZStack so nothing hides behind search or dismisses it.
+    private var searchOverlay: some View {
+        VStack(spacing: 0) {
+            searchBar
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+            searchContent
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .background(RetroPlayTheme.canvas(for: colorScheme).ignoresSafeArea())
+        .accessibilityElement(children: .contain)
+        .accessibilityAddTraits(.isModal)
+        .accessibilityAction(.escape) { dismissSearch() }
+        .onAppear {
+            if searchQuery.isEmpty { searchFocused = true }
+        }
+    }
+
+    private var searchBar: some View {
+        GlassEffectContainer(spacing: 10) {
+            HStack(spacing: 10) {
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.body)
+                        .foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
+                    TextField("Games", text: $searchQuery)
+                        .textFieldStyle(.plain)
+                        .font(RetroPlayFont.body)
+                        .foregroundStyle(RetroPlayTheme.primaryText(for: colorScheme))
+                        .submitLabel(.search)
+                        .autocorrectionDisabled()
+                        .textInputAutocapitalization(.never)
+                        .focused($searchFocused)
+                        .onSubmit { recordSearch() }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .accessibilityIdentifier("library.searchField")
+                        .accessibilityLabel("Search games")
+                        .accessibilityAddTraits(.isSearchField)
+                    if !searchQuery.isEmpty {
+                        Button("Clear text", systemImage: "xmark.circle.fill") {
+                            searchQuery = ""
+                            searchFocused = true
+                        }
+                        .labelStyle(.iconOnly)
+                        .font(.body)
+                        .foregroundStyle(.secondary)
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 14)
+                .frame(minHeight: 44)
+                .glassEffect(.regular.interactive(), in: Capsule())
+
+                Button("Close", systemImage: "xmark", role: .cancel) {
+                    dismissSearch()
+                }
+                .labelStyle(.iconOnly)
+                .font(.body.weight(.semibold))
+                .buttonStyle(.glass)
+                .buttonBorderShape(.circle)
+                .controlSize(.large)
+                .tint(.primary)
+                .accessibilityIdentifier("library.searchClose")
+            }
+        }
+    }
+
+    /// Opens the search overlay with the field already at the top and focused.
     private func activateSearch() {
         isSearchPresented = true
         searchFocused = true
+    }
+
+    private func dismissSearch() {
+        searchQuery = ""
+        searchFocused = false
+        isSearchPresented = false
     }
 
     /// What the library shows while searching: recent searches, then the matching games (always
@@ -677,7 +757,11 @@ public struct RetroPlayRootView: View {
         if store.refreshMissing(game) {
             alert = .missingGame(game)
         } else {
-            if fromSearch { recordSearch() }
+            if fromSearch {
+                recordSearch()
+            }
+            // Drain any in-flight Cover Flow tick warm-up synchronously before PlayView sets up audio.
+            tickPlayer.stopEngine(wait: true)
             playGame = game
         }
     }

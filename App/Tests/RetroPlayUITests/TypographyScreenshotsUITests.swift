@@ -82,19 +82,19 @@ final class TypographyScreenshotsUITests: XCTestCase {
         }
     }
 
-    /// Taps the system Search button to open the search field, in Grid and Cover Flow.
+    /// Pulls down to open the search overlay, in Grid and Cover Flow.
     @MainActor
     private func openSearch(_ app: XCUIApplication, _ context: String) -> XCUIElement {
-        let searchBtn = app.buttons.matching(NSPredicate(format: "label ==[c] %@", "Search")).firstMatch
-        XCTAssertTrue(searchBtn.waitForExistence(timeout: 5) && searchBtn.isHittable, "\(context): no hittable Search button")
-        searchBtn.tap()
-        let field = app.searchFields.firstMatch
-        XCTAssertTrue(waitFor("isHittable == true", field, timeout: 5), "\(context): tapping Search showed no search field")
+        let window = app.windows.firstMatch
+        window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.45))
+            .press(forDuration: 0.05, thenDragTo: window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.82)), withVelocity: .slow, thenHoldForDuration: 0.15)
+        let field = app.descendants(matching: .any)["library.searchField"].firstMatch
+        XCTAssertTrue(waitFor("isHittable == true", field, timeout: 5), "\(context): pulling down showed no search field")
         return field
     }
 
-    /// Settings, then (swiped closed) Grid search via the Search button, and a search typed;
-    /// then Cover Flow search via the Search button. One launch per layout and look.
+    /// Settings, then (swiped closed) Grid search via pull-down, and a search typed;
+    /// then Cover Flow search via pull-down. One launch per layout and look.
     @MainActor
     func testSearchAndSettings() {
         for look in looks {

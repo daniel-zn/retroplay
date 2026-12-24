@@ -41,6 +41,17 @@ final class CoverFlowTickAssetTests: XCTestCase {
     /// Opening a game waits for an in-flight warm-up so nothing touches the session after updateState returns.
     @MainActor
     func testOpeningGameDrainsInFlightWarmUpBeforeReturning() {
+        assertDrainsInFlightWarmUp { $0.updateState(enabled: true, inGame: true, active: true) }
+    }
+
+    /// Launching from search calls `stopEngine(wait: true)` directly before `playGame` is set.
+    @MainActor
+    func testStopEngineWaitDrainsInFlightWarmUpBeforeGameOpens() {
+        assertDrainsInFlightWarmUp { $0.stopEngine(wait: true) }
+    }
+
+    @MainActor
+    private func assertDrainsInFlightWarmUp(stop: (CoverFlowTickPlayer) -> Void) {
         final class SlowSessionWorker: CoverFlowTickWorker, @unchecked Sendable {
             let enteredWarmUp = DispatchSemaphore(value: 0)
             let state = OSAllocatedUnfairLock(initialState: (returned: false, touchedAfterReturn: false, stopped: false))
@@ -67,13 +78,13 @@ final class CoverFlowTickAssetTests: XCTestCase {
         player.warmUp()
         XCTAssertEqual(worker.enteredWarmUp.wait(timeout: .now() + 2), .success, "warmUp did not start")
 
-        player.updateState(enabled: true, inGame: true, active: true)
+        stop(player)
         worker.state.withLock { $0.returned = true }
 
         // Give an un-drained async warm-up time to finish and touch the session after return.
         Thread.sleep(forTimeInterval: 0.25)
         let result = worker.state.withLock { $0 }
         XCTAssertTrue(result.stopped, "worker.stop() must complete when opening a game")
-        XCTAssertFalse(result.touchedAfterReturn, "warmUp touched the audio session after updateState(inGame: true) returned")
+        XCTAssertFalse(result.touchedAfterReturn, "warmUp touched the audio session after stopping returned")
     }
 }

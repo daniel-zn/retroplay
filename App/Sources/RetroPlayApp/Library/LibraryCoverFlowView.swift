@@ -27,6 +27,10 @@ struct LibraryCoverFlowView<Header: View>: View {
     var gameIndexByID: [UUID: Int]? = nil
     /// Reads covers near the middle one ahead of time (index shown, reach either way).
     var prefetchCovers: (_ index: Int, _ reach: Int) -> Void = { _, _ in }
+    /// Shared with `RetroPlayRootView` so launching from search drains tick audio before game setup.
+    var tickPlayer: CoverFlowTickPlayer
+    /// Pull-down trigger that opens the library search screen.
+    var onPullToSearch: (() -> Void)? = nil
     @ViewBuilder let header: () -> Header
 
     @Environment(\.colorScheme) private var colorScheme
@@ -43,7 +47,6 @@ struct LibraryCoverFlowView<Header: View>: View {
     @State private var settledID: UUID?
     @State private var listKey: ListKey?
     @State private var captionHeight: CGFloat = 0
-    @State private var tickPlayer = CoverFlowTickPlayer()
 
     private struct PendingScrollRequest: Equatable {
         let listKey: ListKey?
@@ -134,8 +137,7 @@ struct LibraryCoverFlowView<Header: View>: View {
         let _ = LibraryWorkProbe.coverFlow += 1
         #endif
         // Non-scrolling vertical ScrollView matching LibraryGridView's root hierarchy so UIKit
-        // keeps the large title when cancelling search in Cover Flow; games present via
-        // fullScreenCover so the library's navigation bar is never hidden or popped.
+        // keeps the large title on upward drags; pull-to-search uses a downward drag gesture.
         ScrollView(.vertical) {
             GeometryReader { proxy in
                 content(size: proxy.size)
@@ -144,6 +146,9 @@ struct LibraryCoverFlowView<Header: View>: View {
         }
         .scrollIndicators(.hidden)
         .scrollDisabled(true)
+        .pullToSearch(enabled: onPullToSearch != nil, usesScrollView: false) {
+            onPullToSearch?()
+        }
         .scrollClipDisabled()
         .background(RetroPlayTheme.canvas(for: colorScheme).ignoresSafeArea())
         .overlay(alignment: .bottomLeading) {

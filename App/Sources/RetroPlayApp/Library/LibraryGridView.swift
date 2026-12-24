@@ -22,6 +22,8 @@ struct LibraryGridView<Header: View>: View {
     var gameIndexByID: [UUID: Int]? = nil
     /// Reads covers near a tile ahead of time (the index shown, and how far either way).
     var prefetchCovers: (_ index: Int, _ reach: Int) -> Void = { _, _ in }
+    /// Pull-down trigger that opens the library search screen (nil for search results).
+    var onPullToSearch: (() -> Void)? = nil
     @ViewBuilder let header: () -> Header
 
     @Environment(\.colorScheme) private var colorScheme
@@ -94,6 +96,9 @@ struct LibraryGridView<Header: View>: View {
             }
         }
         .scrollPosition($scrollPosition)
+        .pullToSearch(enabled: onPullToSearch != nil) {
+            onPullToSearch?()
+        }
         .onChange(of: filter) { _, _ in
             scrollPosition.scrollTo(edge: .top)
         }

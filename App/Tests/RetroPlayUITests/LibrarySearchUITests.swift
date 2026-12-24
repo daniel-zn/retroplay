@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import XCTest
 
-/// Native system search button (`.searchable` + `.searchToolbarBehavior(.minimize)`):
-/// search stays hidden at rest across gestures, rotation, and returning from a game;
-/// tapping the button or pressing Command-F opens search, finds games, saves recent
-/// searches, and Cancel returns the library to rest.
+/// Pull-down and Command-F search: search stays hidden at rest across gestures, rotation, and
+/// returning from a game; pulling down or pressing Command-F opens the search overlay in place,
+/// finds games, saves recent searches, and closing returns the library to rest.
 final class LibrarySearchUITests: XCTestCase {
     override func setUp() {
         continueAfterFailure = false
@@ -42,13 +41,36 @@ final class LibrarySearchUITests: XCTestCase {
     }
 
     @MainActor
-    private func findSearchButton(_ app: XCUIApplication) -> XCUIElement {
-        app.buttons.matching(NSPredicate(format: "label ==[c] %@", "Search")).firstMatch
+    private func searchField(_ app: XCUIApplication) -> XCUIElement {
+        app.descendants(matching: .any)["library.searchField"].firstMatch
+    }
+
+    @MainActor
+    private func pullToOpenSearch(_ app: XCUIApplication, _ context: String) -> XCUIElement {
+        let w = app.windows.firstMatch
+        w.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.45))
+            .press(forDuration: 0.05, thenDragTo: w.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.82)), withVelocity: .slow, thenHoldForDuration: 0.15)
+        let field = searchField(app)
+        XCTAssertTrue(waitFor("isHittable == true", field, timeout: 10), "\(context): search field didn't open on pull-down")
+        return field
+    }
+
+    @MainActor
+    private func closeSearch(_ app: XCUIApplication, _ context: String) {
+        let cancel = app.buttons["library.searchClose"].firstMatch
+        XCTAssertTrue(cancel.waitForExistence(timeout: 5), "\(context): no Close button")
+        cancel.tap()
+        Thread.sleep(forTimeInterval: 0.5)
     }
 
     @MainActor
     private func assertSearchFieldHidden(_ app: XCUIApplication, _ context: String) {
         let window = app.windows.firstMatch.frame
+        let byID = searchField(app)
+        if byID.exists && byID.isHittable && byID.frame.height > 10 && byID.frame.intersects(window) {
+            attachScreen("fail-search-visible-\(context)")
+            XCTFail("\(context): search field is visible at rest: \(byID.frame)")
+        }
         let fields = app.searchFields.allElementsBoundByIndex
         for field in fields {
             let visible = field.exists && field.isHittable && field.frame.height > 10 && field.frame.intersects(window)
@@ -174,9 +196,6 @@ final class LibrarySearchUITests: XCTestCase {
                 ])
                 waitForLibrary(app, ctx)
                 assertSearchFieldHidden(app, "\(ctx)-initial")
-                let searchBtn = findSearchButton(app)
-                XCTAssertTrue(searchBtn.waitForExistence(timeout: 5) && searchBtn.isHittable, "\(ctx): no hittable system search button")
-                XCTAssertFalse(searchBtn.label.isEmpty, "\(ctx): search button has empty VoiceOver label")
 
                 let baseline = captureRest(app, layout: layout, context: "\(ctx)-baseline")
 
@@ -196,13 +215,14 @@ final class LibrarySearchUITests: XCTestCase {
                     assertSearchFieldHidden(app, "\(ctx)-after-diagonal")
                     assertAtRest(app, layout: layout, baseline: baseline, context: "\(ctx)-after-diagonal")
 
-                    // Vertical push up and pull down.
+                    // Vertical push up stays hidden; vertical pull down opens search and closing returns to rest.
                     window.coordinate(withNormalizedOffset: CGVector(dx: 0.50, dy: 0.70))
                         .press(forDuration: 0.05, thenDragTo: window.coordinate(withNormalizedOffset: CGVector(dx: 0.50, dy: 0.25)), withVelocity: .default, thenHoldForDuration: 0)
                     Thread.sleep(forTimeInterval: 0.6)
-                    window.coordinate(withNormalizedOffset: CGVector(dx: 0.50, dy: 0.35))
-                        .press(forDuration: 0.05, thenDragTo: window.coordinate(withNormalizedOffset: CGVector(dx: 0.50, dy: 0.80)), withVelocity: .default, thenHoldForDuration: 0)
-                    Thread.sleep(forTimeInterval: 0.8)
+                    assertSearchFieldHidden(app, "\(ctx)-after-push-up")
+                    assertAtRest(app, layout: layout, baseline: baseline, context: "\(ctx)-after-push-up")
+                    _ = pullToOpenSearch(app, "\(ctx)-vertical-pull")
+                    closeSearch(app, "\(ctx)-vertical-pull")
                     assertSearchFieldHidden(app, "\(ctx)-after-vertical")
                     assertAtRest(app, layout: layout, baseline: baseline, context: "\(ctx)-after-vertical")
                 }
@@ -212,8 +232,6 @@ final class LibrarySearchUITests: XCTestCase {
                 Thread.sleep(forTimeInterval: 1.0)
                 waitUntilStill(app.navigationBars.firstMatch, timeout: 3)
                 assertSearchFieldHidden(app, "\(ctx)-landscape")
-                let landSearchBtn = findSearchButton(app)
-                XCTAssertTrue(landSearchBtn.waitForExistence(timeout: 5) && landSearchBtn.isHittable, "\(ctx)-landscape: no hittable system search button")
 
                 XCUIDevice.shared.orientation = .portrait
                 Thread.sleep(forTimeInterval: 1.0)
@@ -231,8 +249,8 @@ final class LibrarySearchUITests: XCTestCase {
         }
     }
 
-    /// Tapping the system search button opens the field, typing finds matching games as a grid,
-    /// opening and returning saves the recent search, and Cancel returns the library to rest.
+    /// Pulling down opens the search overlay, typing finds matching games as a grid,
+    /// opening and returning saves the recent search, and Close returns the library to rest.
     @MainActor
     func testSearchButtonFindsGameSavesRecentAndCancelsToRest() {
         for (tag, category) in [
@@ -248,12 +266,7 @@ final class LibrarySearchUITests: XCTestCase {
             let query = waitForLibrary(app, ctx)
             let baseline = captureRest(app, layout: "coverFlow", context: "\(ctx)-baseline")
 
-            let searchBtn = findSearchButton(app)
-            XCTAssertTrue(searchBtn.waitForExistence(timeout: 5) && searchBtn.isHittable, "\(ctx): no search button")
-            searchBtn.tap()
-
-            let field = app.searchFields.firstMatch
-            XCTAssertTrue(waitFor("isHittable == true", field, timeout: 10), "\(ctx): search field didn't open")
+            let field = pullToOpenSearch(app, ctx)
             XCTAssertFalse(field.label.isEmpty && field.placeholderValue?.isEmpty != false, "\(ctx): search field has no label/placeholder")
             if tag == "L" {
                 let clearRecents = app.buttons.labelled("Clear recent searches")
@@ -262,6 +275,7 @@ final class LibrarySearchUITests: XCTestCase {
                     field.tap()
                 }
             }
+            if !app.keyboards.firstMatch.exists { field.tap() }
             field.typeText(query)
 
             let results = app.staticTexts.matching(NSPredicate(format: "label ENDSWITH[c] %@ OR label ENDSWITH[c] %@", "Result", "Results")).firstMatch
@@ -282,10 +296,7 @@ final class LibrarySearchUITests: XCTestCase {
                 XCTAssertTrue(results.waitForExistence(timeout: 15), "\(ctx): search results didn't return after quitting")
             }
 
-            let cancel = app.buttons.matching(NSPredicate(format: "label ==[c] %@ OR label ==[c] %@", "Cancel", "Close")).firstMatch
-            XCTAssertTrue(cancel.waitForExistence(timeout: 5), "\(ctx): no Cancel/Close button")
-            cancel.tap()
-            Thread.sleep(forTimeInterval: 0.6)
+            closeSearch(app, ctx)
             assertSearchFieldHidden(app, "\(ctx)-after-cancel")
             if tag == "L" {
                 attachScreen("evidence-search-L-after-game-closed")
@@ -294,29 +305,20 @@ final class LibrarySearchUITests: XCTestCase {
 
             if tag == "L" {
                 // Re-open search to verify the recent search was saved.
-                let searchAgain = findSearchButton(app)
-                XCTAssertTrue(searchAgain.waitForExistence(timeout: 5) && searchAgain.isHittable, "\(ctx): no search button to reopen")
-                searchAgain.tap()
+                _ = pullToOpenSearch(app, "\(ctx)-reopen")
                 let recent = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", query)).firstMatch
                 XCTAssertTrue(recent.waitForExistence(timeout: 8), "\(ctx): recent search '\(query)' not listed")
-                let cancelAgain = app.buttons.matching(NSPredicate(format: "label ==[c] %@ OR label ==[c] %@", "Cancel", "Close")).firstMatch
-                cancelAgain.tap()
-                Thread.sleep(forTimeInterval: 0.6)
+                closeSearch(app, "\(ctx)-recent")
                 assertSearchFieldHidden(app, "\(ctx)-after-recent-cancel")
 
                 // Landscape search + cancel.
                 XCUIDevice.shared.orientation = .landscapeLeft
                 Thread.sleep(forTimeInterval: 0.8)
-                let landBtn = findSearchButton(app)
-                XCTAssertTrue(landBtn.waitForExistence(timeout: 5) && landBtn.isHittable, "\(ctx)-land: no search button")
-                landBtn.tap()
-                let landField = app.searchFields.firstMatch
-                XCTAssertTrue(waitFor("isHittable == true", landField, timeout: 10), "\(ctx)-land: search field didn't open")
+                let landField = pullToOpenSearch(app, "\(ctx)-land")
+                if !app.keyboards.firstMatch.exists { landField.tap() }
                 landField.typeText(query)
                 XCTAssertTrue(results.waitForExistence(timeout: 10), "\(ctx)-land: no results")
-                let landCancel = app.buttons.matching(NSPredicate(format: "label ==[c] %@ OR label ==[c] %@", "Cancel", "Close")).firstMatch
-                landCancel.tap()
-                Thread.sleep(forTimeInterval: 0.6)
+                closeSearch(app, "\(ctx)-land")
                 assertSearchFieldHidden(app, "\(ctx)-land-after-cancel")
             }
             app.terminate()
@@ -377,7 +379,7 @@ final class LibrarySearchUITests: XCTestCase {
 
     @MainActor
     private func expectCommandFSearches(_ app: XCUIApplication, query: String, layout: String) {
-        let field = app.searchFields.firstMatch
+        let field = searchField(app)
         app.typeKey("f", modifierFlags: .command)
         let focused = waitFor("hasKeyboardFocus == true", field, timeout: 5)
         print("[command-f] \(layout) first press: field \(field.exists) focused \(focused)")

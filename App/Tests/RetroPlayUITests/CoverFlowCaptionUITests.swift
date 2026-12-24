@@ -68,12 +68,7 @@ final class CoverFlowCaptionUITests: XCTestCase {
                                         "\(name): the middle cover \(middle.frame) runs into the top bar \(navBar.frame)")
         }
         XCTAssertGreaterThanOrEqual(frame.minY, middle.frame.maxY - 2, "\(name): the caption \(frame) runs into the middle cover \(middle.frame)")
-        // Clear of Search and "Finding saves" in the bottom bar.
-        let searchBtn = app.buttons.matching(NSPredicate(format: "label ==[c] %@", "Search")).firstMatch
-        if searchBtn.exists && searchBtn.frame.midY > window.midY {
-            XCTAssertLessThanOrEqual(frame.maxY, searchBtn.frame.minY + 1,
-                                     "\(name): the caption \(frame) runs behind Search \(searchBtn.frame)")
-        }
+        // Clear of "Finding saves" in the bottom bar.
         if scanning {
             let status = app.descendants(matching: .any)["library.findingSaves"].firstMatch
             if status.exists {
@@ -175,16 +170,16 @@ final class CoverFlowCaptionUITests: XCTestCase {
         Thread.sleep(forTimeInterval: 0.6)
         assertMatches("relaunch-remembered")
 
-        // 3. Search and clear.
-        let searchBtn = app.buttons.matching(NSPredicate(format: "label ==[c] %@", "Search")).firstMatch
-        XCTAssertTrue(searchBtn.waitForExistence(timeout: 5), "no Search button")
-        searchBtn.tap()
-        let field = app.searchFields.firstMatch
+        // 3. Search (pull down) and close.
+        window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.45))
+            .press(forDuration: 0.05, thenDragTo: window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.78)), withVelocity: .slow, thenHoldForDuration: 0.15)
+        let field = app.descendants(matching: .any)["library.searchField"].firstMatch
         XCTAssertTrue(waitFor("isHittable == true", field, timeout: 8), "search field didn't open")
+        if !app.keyboards.firstMatch.exists { field.tap() }
         field.typeText("bre")
         Thread.sleep(forTimeInterval: 0.4)
-        let cancel = app.buttons.matching(NSPredicate(format: "label ==[c] %@ OR label ==[c] %@", "Cancel", "Close")).firstMatch
-        XCTAssertTrue(cancel.waitForExistence(timeout: 5), "no Cancel button")
+        let cancel = app.buttons["library.searchClose"].firstMatch
+        XCTAssertTrue(cancel.waitForExistence(timeout: 5), "no Close button")
         cancel.tap()
         Thread.sleep(forTimeInterval: 0.6)
         assertMatches("after-search-cancel")
@@ -261,7 +256,8 @@ final class CoverFlowCaptionUITests: XCTestCase {
         let recentSort = app.buttons.matching(NSPredicate(format: "label ==[c] %@", "Recently Played")).firstMatch
         XCTAssertTrue(recentSort.waitForExistence(timeout: 5), "no Recently Played sort option")
         recentSort.tap()
-        Thread.sleep(forTimeInterval: 0.6)
+        _ = recentSort.waitForNonExistence(timeout: 5)
+        waitUntilStill(app.navigationBars.firstMatch, timeout: 2)
 
         // Move off index 0 using a single slow swipe.
         let window = app.windows.firstMatch

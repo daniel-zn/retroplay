@@ -24,7 +24,7 @@ Survey of RetroPlay's SwiftUI and UIKit surfaces across the iOS 26 app (`App/Sou
 ### 1. Library, Cover Flow Chrome, Tabs and System Picker
 
 - **Library navigation (`AppEntry.swift`)**
-  - Uses native `NavigationStack`, `.fullScreenCover(item:)`, `.searchable(text:isPresented:prompt:)` with `.searchToolbarBehavior(.minimize)` and `DefaultToolbarItem(kind: .search, placement: .bottomBar)`, `.searchFocused`, `.fileImporter`, `.sheet`, `.alert`, and `.scrollEdgeEffectStyle(.soft, for: .top)`. Already native.
+  - Uses native `NavigationStack`, `.fullScreenCover(item:)`, `.fileImporter`, `.sheet`, `.alert`, and `.scrollEdgeEffectStyle(.soft, for: .top)`. Pull-down / Command-F search (`PullToSearch.swift`) overlays the library in place via a `ZStack` cross-fade so the library bar and scroll state stay untouched and alerts, sheets, and `PlayView` always sit above search. Already native.
 - **System picker & sorting (`LibraryFilterMenu`, `Library/LibraryHomeComponents.swift`)**
   - Uses native `Menu` inside `ToolbarItemGroup(placement: .topBarTrailing)` with `Section`, `Picker(.menu)` for sort order, and `Toggle` rows for system tabs with two-line subtitle game counts. Already native.
 - **Cover Flow 3D shelf and retail boxes (`Library/RetailPackageViews.swift`, `Library/LibraryCoverFlowView.swift`, `Library/GameTileView.swift`)**
@@ -89,9 +89,12 @@ Survey of RetroPlay's SwiftUI and UIKit surfaces across the iOS 26 app (`App/Sou
   - **`PlayView` loading cancel button** — **Swap** to `Button("Cancel", systemImage: "xmark", role: .cancel)` with `.labelStyle(.iconOnly)`, `.buttonStyle(.glass)`, and `.buttonBorderShape(.circle)`.
 - **Lists**:
   - `SettingsView`, `KeptSavesView`, `OpenSourceLicensesView`, `ComponentLicenseView`, `SaveImportSheet`, and `recentSearchesList` all use native `List`.
-- **Search (`AppEntry.swift`, `Library/LibrarySearchCommand.swift`, `Library/LibraryHomeComponents.swift`)**:
-  - Uses native `.searchable(text:isPresented:prompt:)`, `.searchToolbarBehavior(.minimize)`, `.searchFocused`, `.onSubmit(of: .search)`, `.scrollDismissesKeyboard(.interactively)`, `RetroPlayUnavailableView` (`ContentUnavailableView`), and native `List` + `.onDelete` for recent searches (`LibrarySearchUITests`).
+- **Search (`AppEntry.swift`, `Library/PullToSearch.swift`, `Library/LibrarySearchCommand.swift`, `Library/LibraryHomeComponents.swift`)**:
+  - No Search button at rest: `PullToSearchModifier` triggers from a top overscroll in Grid (and a direction-locked downward `UIPanGestureRecognizer` via `UIGestureRecognizerRepresentable` in Cover Flow, whose outer vertical `ScrollView` stays disabled so upward drags cannot collapse the large title), with one haptic at the trigger, a `"Search Library"` accessibility action, and Command-F.
+  - The search overlay cross-fades in place with a Liquid Glass `TextField` capsule (`.accessibilityAddTraits(.isSearchField)`, `@FocusState`, `.onSubmit`, clear button), native circular `.buttonStyle(.glass)` close button, `.scrollDismissesKeyboard(.interactively)`, `RetroPlayUnavailableView` (`ContentUnavailableView`), and native `List` + `.onDelete` for recent searches (`PullToSearchUITests`, `LibrarySearchUITests`).
+  - Alerts, sheets, and `PlayView` are attached above the `ZStack` so missing-game/delete alerts and modals stay in front of search without dismissing it.
   - **Keep custom**:
+    - `PullToSearchModifier` (`Library/PullToSearch.swift`) — avoids UIKit's pull-down `UISearchBar` drawer reopening itself on rotation or returning from a game.
     - `keyboardSwipeDownDismiss` (`LibraryHomeComponents.swift`) — required on non-scrolling `ContentUnavailableView` search states where `.scrollDismissesKeyboard` does not fire.
 
 ### 6. Scroll Edge Effects and Liquid Glass

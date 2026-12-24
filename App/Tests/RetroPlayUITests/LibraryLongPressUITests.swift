@@ -104,7 +104,7 @@ final class LibraryLongPressUITests: XCTestCase {
         // more): the middle one is the cover nearest the screen's centre, and a game further
         // off is looked for towards the start first, then towards the end.
         var towardsStart = true
-        for _ in 0..<12 {
+        for _ in 0..<20 {
             guard position.exists, let before = position.value as? String else { return nil }
             let covers = app.buttons.allElementsBoundByIndex.filter { $0.label.contains(", ") && $0.frame.height > 100 }
             print("[long-press] middle \(before) of \(covers.map { "\($0.label) \(Int($0.frame.midX))" })")

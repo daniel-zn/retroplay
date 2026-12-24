@@ -223,12 +223,12 @@ final class ControllerScopeAndAlertUITests: XCTestCase {
                 let f = app.windows.firstMatch.frame
                 return f.width > f.height
             })
-            let field = app.searchFields.firstMatch
+            let field = app.descendants(matching: .any)["library.searchField"].firstMatch
             XCTAssertFalse(field.exists && field.isHittable, "Search field opened by itself after rotation from rest")
-            let searchButton = app.buttons.matching(NSPredicate(format: "label ==[c] %@", "Search")).firstMatch
-            XCTAssertTrue(searchButton.waitForExistence(timeout: 5), "Search button not visible in landscape")
-            searchButton.tap()
-            XCTAssertTrue(field.waitForExistence(timeout: 5), "Search field did not open after tapping Search")
+            let window = app.windows.firstMatch
+            window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.45))
+                .press(forDuration: 0.05, thenDragTo: window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.85)), withVelocity: .slow, thenHoldForDuration: 0.15)
+            XCTAssertTrue(field.waitForExistence(timeout: 5), "Search field did not open after pulling down")
             XCTAssertTrue(vc.waitForField("ctx", equals: "modal"),
                           "Search should claim modal scope: \(vc.stateValue())")
             _ = vc.send("b")
