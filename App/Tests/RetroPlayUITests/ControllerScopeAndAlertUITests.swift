@@ -194,7 +194,13 @@ final class ControllerScopeAndAlertUITests: XCTestCase {
 
         // 3. Imports popover blocks library input and closes on B.
         do {
-            let (app, vc) = launchWithController(["-RetroPlayTestImportStall", "YES", "-RetroPlaySmokePortrait", "YES"])
+            let (app, vc) = launchWithController([
+                "-RetroPlayTestRoot", "ctrl-import-stall",
+                "-RetroPlayTestRootReset", "YES",
+                "-RetroPlayTestLibrarySize", "4",
+                "-RetroPlayTestImportStall", "YES",
+                "-RetroPlaySmokePortrait", "YES",
+            ])
             defer { closeActiveApp() }
 
             let importsButton = app.navigationBars.buttons["library.imports"].firstMatch
@@ -310,6 +316,9 @@ final class ControllerScopeAndAlertUITests: XCTestCase {
     @MainActor
     func testPauseMenuResetAlertPortraitLandscapeAndConfirm() {
         let (app, vc) = launchWithController([
+            "-RetroPlayTestRoot", "ctrl-pause-reset",
+            "-RetroPlayTestRootReset", "YES",
+            "-RetroPlayTestLinkGames", "YES",
             "-RetroPlaySmokeSystem", "nes",
             "-RetroPlaySmokeMenu", "YES",
             "-retroplay.touchWithController", "YES",

@@ -103,8 +103,15 @@ final class AppStoreScreenshotsUITests: XCTestCase {
             app.terminate()
         }
 
-        let app = launch(["-RetroPlaySmokeSystem", "snes", "-RetroPlaySmokeGame", "breakout", "-RetroPlaySmokeMenu", "YES",
-                          "-retroplay.touchWithController", "YES"])
+        let app = launch([
+            "-RetroPlayTestRoot", "appstore-pause-menu",
+            "-RetroPlayTestRootReset", "YES",
+            "-RetroPlayTestLinkGames", "YES",
+            "-RetroPlaySmokeSystem", "snes",
+            "-RetroPlaySmokeGame", "breakout",
+            "-RetroPlaySmokeMenu", "YES",
+            "-retroplay.touchWithController", "YES",
+        ])
         let resume = app.buttons.matching(NSPredicate(format: "label BEGINSWITH[c] %@", "Resume")).firstMatch
         XCTAssertTrue(resume.waitForExistence(timeout: 45), "pause menu: no Resume")
         // Save once and reopen so Quick Load is shown enabled alongside Save State and AirPlay.

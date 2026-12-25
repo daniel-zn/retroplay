@@ -13,9 +13,13 @@ final class LibraryImportUITests: XCTestCase {
     }
 
     @MainActor
-    private func launch(importSeconds: Double? = nil, _ more: [String] = []) -> XCUIApplication {
+    private func launch(root: String, reset: Bool, importSeconds: Double? = nil, _ more: [String] = []) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = [
+            "-RetroPlayTestRoot", root,
+            "-RetroPlayTestRootReset", reset ? "YES" : "NO",
+            "-RetroPlayTestLibrarySize", "8",
+            "-retroplay.downloadBoxArt", "NO",
             "-retroplay.libraryLayout", "grid",
             // The bar's own title, so its subtitle is in the accessibility tree.
             "-RetroPlayTitleGlitchFrame", "-1",
@@ -54,7 +58,8 @@ final class LibraryImportUITests: XCTestCase {
     /// goes when the game is in; the subtitle keeps its font throughout.
     @MainActor
     func testImportShowsInTheTopBarGroup() {
-        let app = launch(importSeconds: 12)
+        let root = "import-topbar"
+        let app = launch(root: root, reset: true, importSeconds: 12)
         let button = importButton(app)
         let found = button.waitForExistence(timeout: 30)
         attachScreen("import-topbar")
@@ -90,7 +95,7 @@ final class LibraryImportUITests: XCTestCase {
 
         // The same library, launched fresh: the title and count in the RetroPlay font. After
         // the import (the count changed, the button came and went) they must still match.
-        let fresh = launch()
+        let fresh = launch(root: root, reset: false)
         let launched = titleFrames(fresh, "fresh launch")
         XCTAssertEqual(after.label, launched.label)
         XCTAssertEqual(after.title.width, launched.title.width, accuracy: 1, "the title lost its font after the import")
@@ -102,7 +107,7 @@ final class LibraryImportUITests: XCTestCase {
     /// while the app was away) never freezes the library, and its cancel ends it.
     @MainActor
     func testStalledImportCancels() {
-        let app = launch(["-RetroPlayTestImportStall", "YES"])
+        let app = launch(root: "import-stalled", reset: true, ["-RetroPlayTestImportStall", "YES"])
         let button = importButton(app)
         XCTAssertTrue(button.waitForExistence(timeout: 30), "no import button while a game imports")
         XCUIDevice.shared.press(.home)
@@ -133,7 +138,7 @@ final class LibraryImportUITests: XCTestCase {
     /// Cancel in the status stops the copy: the button goes, and no half game is left.
     @MainActor
     func testCancelStopsTheImport() {
-        let app = launch(importSeconds: 40)
+        let app = launch(root: "import-cancel", reset: true, importSeconds: 40)
         let button = importButton(app)
         XCTAssertTrue(button.waitForExistence(timeout: 30), "no import button in the top bar while a game imports")
         button.tap()
@@ -152,7 +157,7 @@ final class LibraryImportUITests: XCTestCase {
     /// copy is done, then lets it suspend; the game is in the library when it's back.
     @MainActor
     func testImportFinishesInTheBackground() {
-        let app = launch(importSeconds: 16)
+        let app = launch(root: "import-background", reset: true, importSeconds: 16)
         XCTAssertTrue(importButton(app).waitForExistence(timeout: 30), "no import button while a game imports")
         XCUIDevice.shared.press(.home)
         // Longer than the copy has left: a suspended app would still have most of it to do.
@@ -170,7 +175,8 @@ final class LibraryImportUITests: XCTestCase {
     @MainActor
     func testStatusOpensEveryTimeAndTheBarStaysAlive() {
         // Animations slowed, so a tap can come while the status is still closing.
-        let app = launch(["-RetroPlayTestImportStall", "YES", "-RetroPlayTestAnimationSpeed", "0.2"])
+        let root = "import-status"
+        let app = launch(root: root, reset: true, ["-RetroPlayTestImportStall", "YES", "-RetroPlayTestAnimationSpeed", "0.2"])
         let button = importButton(app)
         XCTAssertTrue(button.waitForExistence(timeout: 30), "no import button while a game imports")
         let row = app.descendants(matching: .any)["library.imports.item"].firstMatch
@@ -214,7 +220,7 @@ final class LibraryImportUITests: XCTestCase {
 
         // An import that finishes while its status is open (its system's filter showing).
         // Long enough to outlast a slow first look-up of the button on a busy Mac (11 s seen).
-        let second = launch(importSeconds: 20)
+        let second = launch(root: root, reset: false, importSeconds: 20)
         let secondButton = importButton(second)
         XCTAssertTrue(secondButton.waitForExistence(timeout: 30), "no import button for the second import")
         secondButton.tap()

@@ -223,7 +223,12 @@ final class LibraryTopBarUITests: XCTestCase {
     /// (security scope, coordinated read, scan off the main actor): its summary lists the save.
     @MainActor
     func testPickedFolderWithANestedSaveIsWalked() {
-        let app = launch(["-RetroPlaySmokeSaveFolder", "YES"])
+        let app = launch([
+            "-RetroPlayTestRoot", "topbar-save-folder",
+            "-RetroPlayTestRootReset", "YES",
+            "-RetroPlayTestLibrarySize", "4",
+            "-RetroPlaySmokeSaveFolder", "YES",
+        ])
         let summary = app.staticTexts["saveImport.summary"].firstMatch
         XCTAssertTrue(summary.waitForExistence(timeout: 30), "no summary: the walk found nothing")
         let row = app.descendants(matching: .any)

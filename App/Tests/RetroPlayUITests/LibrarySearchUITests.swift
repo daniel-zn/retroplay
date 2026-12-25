@@ -116,18 +116,7 @@ final class LibrarySearchUITests: XCTestCase {
     }
 
     @MainActor
-    private func tapFirstGameAndQuit(_ app: XCUIApplication, layout: String, context: String) {
-        let midX = app.windows.firstMatch.frame.midX
-        let target: XCUIElement
-        if layout == "coverFlow" {
-            let covers = app.buttons.allElementsBoundByIndex.filter { $0.label.contains(", ") && $0.frame.height > 80 }
-            guard let centre = covers.min(by: { abs($0.frame.midX - midX) < abs($1.frame.midX - midX) }) else {
-                return XCTFail("\(context): no centre cover to launch")
-            }
-            target = centre
-        } else {
-            target = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", ", ")).firstMatch
-        }
+    private func tapGameAndQuit(_ app: XCUIApplication, target: XCUIElement, context: String) {
         target.tap()
         let pauseBtn = app.buttons.labelled("Pause menu")
         XCTAssertTrue(waitFor("isEnabled == true && isHittable == true", pauseBtn, timeout: 25), "\(context): game didn't open (Pause menu not enabled)")
@@ -141,13 +130,69 @@ final class LibrarySearchUITests: XCTestCase {
         waitForLibrary(app, "\(context)-returned")
     }
 
-    /// In one app session, open a game, quit, swipe to a second game, open it, and quit:
+    @MainActor
+    private func tapFirstGameAndQuit(_ app: XCUIApplication, layout: String, context: String) {
+        let midX = app.windows.firstMatch.frame.midX
+        let target: XCUIElement
+        if layout == "coverFlow" {
+            let covers = app.buttons.allElementsBoundByIndex.filter { $0.label.contains(", ") && $0.frame.height > 80 }
+            guard let centre = covers.min(by: { abs($0.frame.midX - midX) < abs($1.frame.midX - midX) }) else {
+                return XCTFail("\(context): no centre cover to launch")
+            }
+            target = centre
+        } else {
+            target = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", ", ")).firstMatch
+        }
+        tapGameAndQuit(app, target: target, context: context)
+    }
+
+    /// Drags Cover Flow until the game titled `name` sits centred on screen.
+    @MainActor
+    private func bringCoverToCentre(_ app: XCUIApplication, named name: String, context: String) -> XCUIElement? {
+        let centre = app.windows.firstMatch.frame.midX
+        let prefix = name.lowercased() + ","
+        var direction: CGFloat = -1
+        for _ in 0..<16 {
+            let covers = app.buttons.allElementsBoundByIndex.filter { $0.label.contains(", ") && $0.frame.height > 80 }
+            guard let middle = covers.min(by: { abs($0.frame.midX - centre) < abs($1.frame.midX - centre) }) else {
+                return nil
+            }
+            if let target = covers.first(where: { $0.label.lowercased().hasPrefix(prefix) }) {
+                if abs(target.frame.midX - centre) <= 2.0 { return target }
+                let from = middle.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+                let step = max(-0.8 * centre, min(0.8 * centre, middle.frame.midX - target.frame.midX))
+                from.press(forDuration: 0.1, thenDragTo: from.withOffset(CGVector(dx: step, dy: 0)),
+                           withVelocity: .slow, thenHoldForDuration: 0.3)
+                Thread.sleep(forTimeInterval: 0.8)
+            } else {
+                let y = middle.frame.midY
+                let origin = app.coordinate(withNormalizedOffset: .zero)
+                let start = origin.withOffset(CGVector(dx: centre - direction * 0.7 * centre, dy: y))
+                let end = origin.withOffset(CGVector(dx: centre + direction * 0.7 * centre, dy: y))
+                let before = middle.label
+                start.press(forDuration: 0.1, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.3)
+                Thread.sleep(forTimeInterval: 0.8)
+                let after = app.buttons.allElementsBoundByIndex
+                    .filter { $0.label.contains(", ") && $0.frame.height > 80 }
+                    .min(by: { abs($0.frame.midX - centre) < abs($1.frame.midX - centre) })?.label
+                if after == before { direction = -direction }
+            }
+        }
+        XCTFail("\(context): couldn't bring '\(name)' to centre")
+        return nil
+    }
+
+    /// In one app session, open two named homebrew games (breakout, sgdk-cube), quitting between them:
     /// verifies fullScreenCover teardown and re-presentation leave the library healthy at rest.
     @MainActor
     func testOpenTwoGamesInOneSession() {
         let app = launch([
+            "-RetroPlayTestRoot", "search-two-games",
+            "-RetroPlayTestRootReset", "YES",
+            "-RetroPlayTestLinkGames", "YES",
             "-retroplay.libraryLayout", "coverFlow",
             "-retroplay.coverFlowFocus", "",
+            "-retroplay.librarySort", "name",
             "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL",
             "-RetroPlaySmokePortrait", "YES",
         ])
@@ -155,24 +200,15 @@ final class LibrarySearchUITests: XCTestCase {
         waitForLibrary(app, "two-games")
         let baseline = captureRest(app, layout: "coverFlow", context: "two-games-baseline")
 
-        let midX = app.windows.firstMatch.frame.midX
-        let firstName = app.buttons.allElementsBoundByIndex
-            .filter { $0.label.contains(", ") && $0.frame.height > 80 }
-            .min(by: { abs($0.frame.midX - midX) < abs($1.frame.midX - midX) })?.label
-        tapFirstGameAndQuit(app, layout: "coverFlow", context: "two-games-first")
+        guard let first = bringCoverToCentre(app, named: "breakout", context: "two-games-first") else { return }
+        let firstLabel = first.label
+        tapGameAndQuit(app, target: first, context: "two-games-first")
         assertSearchFieldHidden(app, "two-games-after-first")
         assertAtRest(app, layout: "coverFlow", baseline: baseline, context: "two-games-after-first")
 
-        let window = app.windows.firstMatch
-        window.coordinate(withNormalizedOffset: CGVector(dx: 0.72, dy: 0.50))
-            .press(forDuration: 0.05, thenDragTo: window.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.50)), withVelocity: .slow, thenHoldForDuration: 0.2)
-        Thread.sleep(forTimeInterval: 0.8)
-        let secondName = app.buttons.allElementsBoundByIndex
-            .filter { $0.label.contains(", ") && $0.frame.height > 80 }
-            .min(by: { abs($0.frame.midX - midX) < abs($1.frame.midX - midX) })?.label
-        XCTAssertNotEqual(secondName, firstName, "swipe didn't move to a second game")
-
-        tapFirstGameAndQuit(app, layout: "coverFlow", context: "two-games-second")
+        guard let second = bringCoverToCentre(app, named: "sgdk-cube", context: "two-games-second") else { return }
+        XCTAssertNotEqual(second.label, firstLabel, "second game must differ from first")
+        tapGameAndQuit(app, target: second, context: "two-games-second")
         assertSearchFieldHidden(app, "two-games-after-second")
         assertAtRest(app, layout: "coverFlow", baseline: baseline, context: "two-games-after-second")
     }
@@ -190,7 +226,12 @@ final class LibrarySearchUITests: XCTestCase {
                 XCUIDevice.shared.orientation = .portrait
                 let ctx = "\(layout)-\(tag)"
                 let app = launch([
+                    "-RetroPlayTestRoot", "search-rest-\(ctx)",
+                    "-RetroPlayTestRootReset", "YES",
+                    "-RetroPlayTestLinkGames", "YES",
                     "-retroplay.libraryLayout", layout,
+                    "-retroplay.coverFlowFocus", "",
+                    "-retroplay.librarySort", "name",
                     "-UIPreferredContentSizeCategoryName", category,
                     "-RetroPlaySmokePortrait", "YES",
                 ])

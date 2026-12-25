@@ -168,6 +168,9 @@ final class NativeUIRegressionUITests: XCTestCase {
         for (name, size) in [("default", "UICTContentSizeCategoryL"), ("ax", "UICTContentSizeCategoryAccessibilityL")] {
             let app = XCUIApplication()
             app.launchArguments = [
+                "-RetroPlayTestRoot", "native-ui-pause-\(name)",
+                "-RetroPlayTestRootReset", "YES",
+                "-RetroPlayTestLinkGames", "YES",
                 "-RetroPlaySmokeSystem", "nes",
                 "-RetroPlaySmokeMenu", "YES",
                 "-retroplay.touchWithController", "YES",

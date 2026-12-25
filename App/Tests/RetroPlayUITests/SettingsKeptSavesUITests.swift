@@ -13,7 +13,13 @@ final class SettingsKeptSavesUITests: XCTestCase {
     func testAWaitingSaveIsListedAndCanBeDeleted() {
         let app = XCUIApplication()
         // A debug-build hook puts one GBA save in the waiting folder, then opens Settings.
-        app.launchArguments = ["-RetroPlaySmokeKeptSave", "YES", "-RetroPlaySmokeSettings", "YES"]
+        app.launchArguments = [
+            "-RetroPlayTestRoot", "settings-kept-saves",
+            "-RetroPlayTestRootReset", "YES",
+            "-RetroPlayTestLibrarySize", "0",
+            "-RetroPlaySmokeKeptSave", "YES",
+            "-RetroPlaySmokeSettings", "YES",
+        ]
         app.launchRetroPlay()
 
         // Settings is a lazy List: the Saves row exists only once it's scrolled into view.

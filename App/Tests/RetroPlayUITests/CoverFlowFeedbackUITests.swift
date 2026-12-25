@@ -23,6 +23,11 @@ final class CoverFlowFeedbackUITests: XCTestCase {
     func testFeedbackOnlyFiresForUserAndControllerScrolls() {
         let app = XCUIApplication()
         app.launchArguments = [
+            "-RetroPlayTestRoot", "cf-feedback",
+            "-RetroPlayTestRootReset", "YES",
+            "-RetroPlayTestLibrarySize", "24",
+            "-retroplay.downloadBoxArt", "NO",
+            "-retroplay.coverFlowFocus", "",
             "-retroplay.libraryLayout", "coverFlow",
             "-RetroPlayTestVirtualController", "YES",
             "-RetroPlayTitleGlitchFrame", "-1",
