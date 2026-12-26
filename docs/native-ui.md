@@ -28,7 +28,7 @@ Survey of RetroPlay's SwiftUI and UIKit surfaces across the iOS 26 app (`App/Sou
 - **System picker & sorting (`LibraryFilterMenu`, `Library/LibraryHomeComponents.swift`)**
   - Uses native `Menu` inside `ToolbarItemGroup(placement: .topBarTrailing)` with `Section`, `Picker(.menu)` for sort order, and `Toggle` rows for system tabs with two-line subtitle game counts. Already native.
 - **Cover Flow 3D shelf and retail boxes (`Library/RetailPackageViews.swift`, `Library/LibraryCoverFlowView.swift`, `Library/GameTileView.swift`)**
-  - **Native scrolling**: horizontal `ScrollView` with `.scrollTargetLayout()`, `.scrollTargetBehavior(.viewAligned)`, `.contentMargins`, `.scrollPosition`, and `.onScrollGeometryChange` / `.onScrollPhaseChange`.
+  - **Native scrolling**: horizontal `ScrollView` with `.scrollTargetLayout()`, `.scrollTargetBehavior(.viewAligned(limitBehavior: .never))` (the default limit cuts flicks short in compact widths), `.contentMargins`, `.scrollPosition`, and `.onScrollGeometryChange` / `.onScrollPhaseChange`.
   - **Keep custom**: SwiftUI hinged 3D box transforms (`rotation3DEffect` via `visualEffect`), retail package geometry, and generated fallback cover artwork (`GameArtworkView`) *are* RetroPlay's signature Cover Flow look.
 - **Library grid (`Library/LibraryGridView.swift`, `Library/GameTileView.swift`)**
   - Uses native `ScrollView`, `LazyVGrid`, `.scrollPosition`, `.contextMenu`, `Menu`/`Button` with `role: .destructive`.

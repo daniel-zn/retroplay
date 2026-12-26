@@ -37,6 +37,57 @@ final class CoverFlowTapUITests: XCTestCase {
         add(shot)
     }
 
+    /// A hard flick coasts on like a native scroll instead of stopping after a few covers,
+    /// while a slow short drag still moves only a cover or two.
+    @MainActor
+    func testHardFlickCoastsAndSlowDragStaysClose() {
+        continueAfterFailure = true
+        defer { XCUIDevice.shared.orientation = .portrait }
+        for orientation in [UIDeviceOrientation.portrait, .landscapeLeft] {
+            XCUIDevice.shared.orientation = orientation
+            let app = XCUIApplication()
+            app.launchArguments = [
+                "-RetroPlayTestRoot", "cf-flick",
+                "-RetroPlayTestRootReset", "YES",
+                "-RetroPlayTestLibrarySize", "60",
+                "-retroplay.downloadBoxArt", "NO",
+                "-retroplay.coverFlowFocus", "",
+                "-retroplay.libraryLayout", "coverFlow",
+                "-RetroPlayTitleGlitchFrame", "-1",
+            ]
+            app.launchRetroPlay()
+            defer { app.terminate() }
+            let position = app.descendants(matching: .any)["coverFlow.position"].firstMatch
+            XCTAssertTrue(position.waitForExistence(timeout: 60), "no Cover Flow position")
+            waitUntilStill(app.navigationBars.firstMatch)
+
+            /// Drags `points` to the left at `velocity`; returns the covers passed once the row rests.
+            func covers(dragging points: CGFloat, velocity: XCUIGestureVelocity, hold: TimeInterval) -> Int {
+                func index() -> Int { Int(position.value as? String ?? "") ?? -1 }
+                let before = index()
+                let middle = app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.45))
+                middle.withOffset(CGVector(dx: points / 2, dy: 0))
+                    .press(forDuration: 0.01, thenDragTo: middle.withOffset(CGVector(dx: -points / 2, dy: 0)),
+                           withVelocity: velocity, thenHoldForDuration: hold)
+                var last = index()
+                for _ in 0..<12 {
+                    Thread.sleep(forTimeInterval: 0.7)
+                    let now = index()
+                    if now == last { break }
+                    last = now
+                }
+                return last - before
+            }
+
+            let name = orientation == .portrait ? "portrait" : "landscape"
+            let slow = covers(dragging: 200, velocity: 150, hold: 0.3)
+            let hard = covers(dragging: 220, velocity: 3000, hold: 0)
+            print("[flick] \(name): slow drag \(slow) covers, hard flick \(hard) covers")
+            XCTAssertTrue((1...2).contains(slow), "\(name): a slow 200 pt drag moved \(slow) covers")
+            XCTAssertGreaterThanOrEqual(hard, 8, "\(name): a hard flick stopped after \(hard) covers")
+        }
+    }
+
     /// Outermost visible covers on both flanks in a 2,000-game landscape row respond to tap and long-press.
     @MainActor
     func testLandscapeOuterVisibleCoversTapAndLongPress() {

@@ -5,7 +5,7 @@ import UIKit
 
 /// The library as one row of 3D boxes you swipe through natively: the middle cover faces you
 /// strictly in front, and the others turn on their left hinges in balanced stacks on each side.
-/// Built on native `ScrollView` + `.viewAligned` paging + SwiftUI `rotation3DEffect`.
+/// Built on native `ScrollView` + `.viewAligned` snapping + SwiftUI `rotation3DEffect`.
 struct LibraryCoverFlowView<Header: View>: View {
     let games: [LibraryGame]
     /// The system filter shown; each remembers its own middle game.
@@ -276,7 +276,9 @@ struct LibraryCoverFlowView<Header: View>: View {
             .scrollDisabled(false)
             .scrollClipDisabled()
             .contentMargins(.horizontal, margin, for: .scrollContent)
-            .scrollTargetBehavior(.viewAligned)
+            // The default limit stops every flick after a few covers on iPhone widths and brakes
+            // it early; without it a flick coasts like any native scroll, still landing on a cover.
+            .scrollTargetBehavior(.viewAligned(limitBehavior: .never))
             .onScrollGeometryChange(for: ScrollGeomState.self) { geometry in
                 let offset = geometry.contentOffset.x + geometry.contentInsets.leading
                 let s = metrics.step > 0 ? offset / metrics.step : 0
