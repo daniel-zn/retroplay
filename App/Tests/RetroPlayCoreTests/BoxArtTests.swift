@@ -152,31 +152,35 @@ final class BoxArtTests: XCTestCase {
         XCTAssertTrue(cache.lookedUp().isEmpty)
     }
 
-    /// A library's covers download six at a time, not one after another: 12 covers that take
-    /// 0.2 s each arrive in about two round trips, every one is stored and reported, and a
-    /// failed download isn't counted as looked up (the next pass tries it again).
+    /// A library's covers download six at a time, a new one starting as each ends: every one is
+    /// stored and reported, and a failed download isn't counted as looked up (the next pass
+    /// tries it again).
     func testBoxArtDownloadsRunSideBySide() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("rp-boxart-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: root) }
         let paths = SavePaths(documentsURL: root)
         let png = Self.png(width: 40, height: 60)
-        let flight = OSAllocatedUnfairLock(initialState: (now: 0, most: 0))
+        let flight = OSAllocatedUnfairLock(initialState: (now: 0, most: 0, started: 0, stuck: false))
+        // Each download ends only once six run together or all 13 have begun, so the pass gets
+        // through only if every finished download makes room for the next, however slow the Mac is.
+        let giveUp = ContinuousClock.now + .seconds(20)
         let downloader = BoxArtDownloader { url in
-            flight.withLock { $0.now += 1; $0.most = max($0.most, $0.now) }
+            flight.withLock { $0.now += 1; $0.started += 1; $0.most = max($0.most, $0.now) }
             defer { flight.withLock { $0.now -= 1 } }
-            try await Task.sleep(for: .milliseconds(200))
+            while !flight.withLock({ $0.now >= 6 || $0.started == 13 || $0.stuck }) {
+                if ContinuousClock.now > giveUp { flight.withLock { $0.stuck = true } }
+                try await Task.sleep(for: .milliseconds(5))
+            }
             if url.absoluteString.contains("Offline") { throw URLError(.notConnectedToInternet) }
             return png
         }
         let jobs = (0..<12).map { (id: UUID(), name: "Game \($0) (USA)") } + [(id: UUID(), name: "Offline (USA)")]
         var installed: [UUID] = []
 
-        let started = ContinuousClock.now
         let lookedUp = await downloader.installBoxArt(jobs, system: .gba, paths: paths) { installed.append($0) }
-        let elapsed = ContinuousClock.now - started
 
         XCTAssertEqual(flight.withLock { $0.most }, 6)
-        XCTAssertLessThan(elapsed, .milliseconds(1_200), "13 downloads one at a time take 2.6 s")
+        XCTAssertFalse(flight.withLock { $0.stuck }, "downloads waited for others that never started")
         XCTAssertEqual(Set(lookedUp), Set(jobs.dropLast().map(\.id)))
         XCTAssertEqual(Set(installed), Set(lookedUp))
         let covers = CoverArtStore(paths: paths)
